@@ -120,3 +120,33 @@ The code is organized into controller and service classes with a clear separatio
 - The codebase is easier to understand and extend for a learning-oriented project.
 - The architecture remains intentionally lightweight and approachable.
 - It is well suited to an MVP rather than a large distributed system.
+
+
+# 8. Hybrid Event Counting
+
+## Status
+
+Accepted
+
+## Context
+
+Threshold evaluation originally used COUNT(*) over raw events.
+
+Load testing showed repeated range-count queries became the primary bottleneck.
+
+A minute-level aggregation table (`event_counts`) was introduced.
+
+However, aggregating by minute caused false alerts after resolving an alert mid-minute because events before the resolution boundary were still included.
+
+## Decision
+
+Implement a hybrid counting strategy:
+
+- Use pre-aggregated buckets for complete minutes.
+- Use an exact COUNT(*) query for the partial boundary minute.
+
+## Consequences
+
+- Correct alert behavior after resolution.
+- Maintains the performance benefits of aggregation.
+- Reads O(window_minutes) bucket rows plus at most one minute of raw events.

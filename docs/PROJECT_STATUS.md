@@ -26,10 +26,20 @@ simulator.
 - **Cache diagnostics** — `GET /internal/cache` exposes cache read/write/rebuild metrics.
 - **Swagger UI** — `/swagger`; hand-maintained OpenAPI spec.
 - Schema auto-applied on startup; env-driven config (`DB_URL`/`DB_USER`/`DB_PASSWORD`); CORS enabled.
+### Rule evaluation
+- Hybrid event counting strategy:
+  - Uses pre-aggregated `event_counts` for complete minute buckets.
+  - Uses an exact `COUNT(*)` over raw events for the partial boundary minute after alert resolution.
+  - Preserves scalability while fixing sub-minute boundary correctness.
 
 ### Frontend (React + Vite) — `:5173`
 - Pages: Dashboard, Rules, Event Simulator, Alerts, Notifications.
 - Auto-refreshing metrics; snackbar toast when a new alert/notification arrives.
+- Rich in-app toast notification system:
+  - Multiple stacked toasts.
+  - Slide-in/slide-out animations.
+  - Auto-dismiss and manual dismiss.
+  - Maximum visible toast limit.
 
 ### Load simulator (standalone Java subproject)
 - Mimics an upstream microservice: POSTs events over real HTTP.

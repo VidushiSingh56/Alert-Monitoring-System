@@ -11,6 +11,7 @@ import java.sql.Types;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -123,18 +124,97 @@ public class EventService {
     }
 
     /**
-     * Hot-path count via the pre-aggregated per-minute buckets: sums the ~windowMinutes
-     * tally rows for this event type instead of scanning raw events. Counts buckets at or
-     * after the later of the window start and {@code after} (the rule's last-alert boundary).
+     * Hot-path count using a <b>hybrid</b> strategy that combines pre-aggregated
+     * minute buckets with exact boundary counting from raw events.
      *
-     * <p>The boundary is honored at <b>minute granularity</b>: the bucket containing
-     * {@code after} is counted whole, so a few events from earlier in that minute may be
-     * included. Acceptable for threshold alerting; use {@link #countSince} where the exact
-     * sub-minute boundary matters.
+     * <p><b>Why hybrid?</b> Using only {@code event_counts} (the original approach)
+     * is fast but loses sub-minute precision: if an alert is resolved mid-minute,
+     * the entire bucket is counted, including events that occurred <em>before</em>
+     * the resolution. Using only raw events is exact but requires scanning the
+     * full window on every evaluation — expensive at high match rates.
+     *
+     * <p>The hybrid approach gets the best of both:
+     * <ul>
+     *   <li><b>Complete minute buckets</b> (those entirely after the boundary)
+     *       are summed from {@code event_counts} — O(window_minutes) rows,
+     *       regardless of event volume.</li>
+     *   <li><b>The single partial minute</b> that contains the boundary is counted
+     *       from the raw events table with exact timestamp comparison — at most
+     *       1 minute of events scanned, bounded by events-per-minute.</li>
+     * </ul>
+     *
+     * <p>When there is no boundary ({@code after == null}) or the boundary is
+     * before the window start, the original bucket-only path is used, preserving
+     * existing performance for the common case.
+     *
+     * @param eventType     the event type to count
+     * @param windowMinutes width of the rolling time window
+     * @param after         exact timestamp boundary (exclusive); {@code null} = no boundary
+     * @return number of matching events
      */
     public long countInWindow(String eventType, int windowMinutes, Instant after) {
-        // Lower bound = max(window start, boundary), truncated to the minute. COALESCE with
-        // -infinity makes GREATEST fall back to the window start when there's no boundary.
+        if (after == null) {
+            // Fast path: no boundary — entire window is fair game.
+            return countBuckets(eventType, windowMinutes, null);
+        }
+
+        Instant windowStart = Instant.now().minusSeconds(windowMinutes * 60L);
+        if (!after.isAfter(windowStart)) {
+            // Boundary predates the window's start — every event in the window
+            // is automatically newer than the boundary. Safe to use the fast
+            // bucket-only path from the window start.
+            return countBuckets(eventType, windowMinutes, null);
+        }
+
+        // Hybrid path: after falls within the window.
+        // Partition the count into complete-minute buckets + the partial boundary minute.
+        OffsetDateTime afterOdt = after.atOffset(ZoneOffset.UTC);
+        OffsetDateTime boundaryMinute = afterOdt.truncatedTo(ChronoUnit.MINUTES);
+
+        long completeMinutes = countBucketsAfter(eventType, boundaryMinute);
+        long partialMinute   = countRawInRange(eventType, afterOdt, boundaryMinute.plusMinutes(1));
+
+        // Hybrid path: after falls within the window.
+        long total = completeMinutes + partialMinute;
+
+        System.out.println("""
+        ======== Rule Evaluation ========
+        Event Type      : %s
+        Window Minutes  : %d
+        Current Time    : %s
+        Window Start    : %s
+        Boundary(after) : %s
+        Boundary Minute : %s
+        Bucket Count    : %d
+        Raw Count       : %d
+        Total Count     : %d
+        =================================
+        """.formatted(
+                eventType,
+                windowMinutes,
+                Instant.now(),
+                windowStart,
+                after,
+                boundaryMinute,
+                completeMinutes,
+                partialMinute,
+                total
+        ));
+
+        return total;
+
+    }
+
+    /**
+     * Sums pre-aggregated {@code event_counts} buckets for the full rolling window,
+     * truncated to minute granularity. Used when sub-minute precision is not needed
+     * (no boundary, or boundary before the window start).
+     *
+     * <p>The lower bound is {@code max(windowStart, after)} rounded <em>down</em>
+     * to the minute, so events just before the boundary within the same minute
+     * may be included. This is the original behaviour, preserved for the fast path.
+     */
+    private long countBuckets(String eventType, int windowMinutes, Instant after) {
         String sql = """
                 SELECT COALESCE(sum(count), 0) FROM event_counts
                 WHERE event_type = ?
@@ -150,6 +230,59 @@ public class EventService {
             } else {
                 ps.setObject(3, after.atOffset(ZoneOffset.UTC));
             }
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /**
+     * Sums buckets strictly <em>after</em> the given boundary minute. These
+     * buckets are complete — every event they represent is guaranteed to be
+     * newer than the original {@code after} boundary, so there is no risk of
+     * overcounting.
+     */
+    private long countBucketsAfter(String eventType, OffsetDateTime afterMinute) {
+        String sql = """
+                SELECT COALESCE(sum(count), 0) FROM event_counts
+                WHERE event_type = ?
+                  AND bucket > ?
+                """;
+        try (Connection c = Db.conn(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, eventType);
+            ps.setObject(2, afterMinute);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /**
+     * Counts raw events in the partial boundary minute that fall after the
+     * exact boundary timestamp. The caller guarantees that {@code after} is
+     * within the rolling window, so {@code created_at > after} is the effective
+     * lower bound — no events outside the window can be counted.
+     *
+     * <p>Scans at most 1 minute of raw events via the index on
+     * {@code (event_type, created_at)}.
+     */
+    private long countRawInRange(String eventType, OffsetDateTime after, OffsetDateTime rangeEnd) {
+        String sql = """
+                SELECT count(*) FROM events
+                WHERE event_type = ?
+                  AND created_at > ?
+                  AND created_at < ?
+                """;
+        try (Connection c = Db.conn(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, eventType);
+            ps.setObject(2, after);
+            ps.setObject(3, rangeEnd);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return rs.getLong(1);

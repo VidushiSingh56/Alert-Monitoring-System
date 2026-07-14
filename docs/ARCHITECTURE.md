@@ -337,3 +337,32 @@ flowchart LR
 ## Summary
 
 The current implementation is an effective MVP for learning and demonstration. It provides a complete end-to-end flow for event ingestion, rule evaluation, alert lifecycle management, and notification persistence. The architecture is intentionally simple, but its next evolution is clearly toward an asynchronous, observable, and horizontally scalable event-driven platform.
+
+
+## date - 15 july, 12:37am
+## Hybrid Event Counting
+
+### Problem
+
+The original implementation evaluated rules using COUNT(*) over raw events.
+
+### Optimization
+
+Introduced minute-level pre-aggregated `event_counts`.
+
+### Issue
+
+Minute buckets lost sub-minute precision, causing false alerts when alerts were resolved mid-minute.
+
+### Solution
+
+Hybrid counting:
+
+- Complete minute buckets → event_counts
+- Partial boundary minute → exact COUNT(*) over raw events
+
+### Benefits
+
+- Preserves correctness
+- Maintains scalability
+- Reads O(window_minutes) bucket rows + at most one minute of raw events
