@@ -4,6 +4,7 @@ import Rules from './pages/Rules';
 import EventSimulator from './pages/EventSimulator';
 import Alerts from './pages/Alerts';
 import Notifications from './pages/Notifications';
+import NotificationBell from './NotificationBell';
 
 const NAV = [
   { to: '/dashboard', label: 'Dashboard', icon: '📊' },
@@ -32,6 +33,7 @@ export default function App() {
             </NavLink>
           ))}
         </nav>
+        <NotificationBell />
         <div className="sidebar-foot">mini-Datadog · local</div>
       </aside>
 
