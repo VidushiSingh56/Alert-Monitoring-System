@@ -183,8 +183,12 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
   flex-direction: column;
   gap: 10px;
   z-index: 1000;
+  pointer-events: none;
 }
 .toast {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   background: var(--panel-2);
   border: 1px solid var(--border);
   border-left: 4px solid var(--accent);
@@ -193,12 +197,42 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
   border-radius: 10px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   font-size: 0.88rem;
-  min-width: 260px;
-  max-width: 380px;
-  animation: toast-in 0.18s ease-out;
+  min-width: 280px;
+  max-width: 400px;
+  pointer-events: auto;
+  cursor: pointer;
+  animation: toast-in 0.25s ease-out;
+}
+.toast:hover {
+  border-color: #3a4150;
 }
 .toast-alert { border-left-color: var(--red); }
+.toast-msg { flex: 1; }
+.toast-close {
+  background: none;
+  border: none;
+  color: var(--text-dim);
+  cursor: pointer;
+  padding: 2px 4px;
+  font-size: 0.85rem;
+  line-height: 1;
+  border-radius: 4px;
+  opacity: 0.5;
+  transition: opacity 0.12s;
+}
+.toast-close:hover {
+  opacity: 1;
+  background: var(--panel);
+}
+.toast-exit {
+  animation: toast-out 0.25s ease-in forwards;
+  pointer-events: none;
+}
 @keyframes toast-in {
-  from { opacity: 0; transform: translateY(10px); }
-  to { opacity: 1; transform: none; }
+  from { opacity: 0; transform: translateX(100%); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes toast-out {
+  from { opacity: 1; transform: translateX(0); }
+  to { opacity: 0; transform: translateX(100%); }
 }
