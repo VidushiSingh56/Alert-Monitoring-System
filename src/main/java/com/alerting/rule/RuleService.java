@@ -1,8 +1,5 @@
 package com.alerting.rule;
 
-import com.alerting.config.Db;
-import com.alerting.model.Rule;
-
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -11,8 +8,27 @@ import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
+import com.alerting.config.Db;
+import com.alerting.model.Rule;
+
 /** Data access + logic for alert rules. */
 public class RuleService {
+
+    /** In-memory cache of active rules; the evaluation hot path reads from here, not the DB. */
+    private final RuleCache cache = new RuleCache();
+
+    /**
+     * Warms the in-memory cache by loading all active rules from the DB. Call once at
+     * startup, before the server begins accepting events.
+     */
+    public void loadCache() {
+        cache.loadAll(findAll(false));
+    }
+
+    /** Exposes cache contents and counters for diagnostics/dashboards. */
+    public CacheStats getCacheStats() {
+        return cache.stats();
+    }
 
     public Rule create(String name, String eventType, int threshold, int windowMinutes, String severity) {
         String sql = """
@@ -28,7 +44,10 @@ public class RuleService {
             ps.setString(5, severity);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
-                return map(rs);
+                Rule created = map(rs);
+                // Write-through: keep the cache consistent with the DB.
+                cache.put(created);
+                return created;
             }
         } catch (SQLException e) {
             throw new RuntimeException(e);
@@ -64,20 +83,9 @@ public class RuleService {
         }
     }
 
-    public List<Rule> findActiveByEventType(String eventType) {
-        String sql = "SELECT * FROM rules WHERE event_type = ? AND is_active = TRUE";
-        List<Rule> out = new ArrayList<>();
-        try (Connection c = Db.conn(); PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, eventType);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    out.add(map(rs));
-                }
-            }
-            return out;
-        } catch (SQLException e) {
-            throw new RuntimeException(e);
-        }
+    /** Hot path: active rules for an event type, served from the in-memory cache. */
+public List<Rule> findActiveByEventType(String eventType) {
+        return cache.getActiveByEventType(eventType);
     }
 
     /** Partial update — only non-null fields are changed (COALESCE keeps existing values). */
@@ -107,7 +115,14 @@ public class RuleService {
             }
             ps.setLong(7, id);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? map(rs) : null;
+                if (!rs.next()) {
+                    return null;
+                }
+                Rule updated = map(rs);
+                // Write-through: put() re-indexes (handles event-type changes) and
+                // evicts the rule if it was deactivated.
+                cache.put(updated);
+                return updated;
             }
         } catch (SQLException e) {
             throw new RuntimeException(e);
@@ -119,7 +134,12 @@ public class RuleService {
         String sql = "UPDATE rules SET is_active = FALSE WHERE id = ?";
         try (Connection c = Db.conn(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setLong(1, id);
-            return ps.executeUpdate() > 0;
+            boolean deleted = ps.executeUpdate() > 0;
+            if (deleted) {
+                // Write-through: drop the rule from the cache so it stops evaluating.
+                cache.remove(id);
+            }
+            return deleted;
         } catch (SQLException e) {
             throw new RuntimeException(e);
         }

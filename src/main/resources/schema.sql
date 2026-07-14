@@ -23,6 +23,17 @@ CREATE TABLE IF NOT EXISTS events (
 
 CREATE INDEX IF NOT EXISTS idx_events_type_time ON events (event_type, created_at);
 
+-- Pre-aggregated per-minute event tallies, maintained live on ingest. The rule
+-- engine's hot path sums a handful of these rows instead of running COUNT(*) over
+-- the whole raw-event window, so evaluation cost scales with window length (minutes)
+-- rather than with the number of events in the window. See EventService.countInWindow.
+CREATE TABLE IF NOT EXISTS event_counts (
+    event_type  TEXT        NOT NULL,
+    bucket      TIMESTAMPTZ NOT NULL,   -- created_at truncated to the minute
+    count       BIGINT      NOT NULL DEFAULT 0,
+    PRIMARY KEY (event_type, bucket)    -- also serves the (event_type, bucket-range) read
+);
+
 CREATE TABLE IF NOT EXISTS alerts (
     id              BIGSERIAL PRIMARY KEY,
     rule_id         BIGINT      NOT NULL REFERENCES rules (id),
@@ -40,10 +51,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_alert_open_per_rule
 
 CREATE INDEX IF NOT EXISTS idx_alerts_status_sev ON alerts (status, severity);
 
--- CREATE TABLE IF NOT EXISTS notifications (
---     id        BIGSERIAL PRIMARY KEY,
---     alert_id  BIGINT      NOT NULL REFERENCES alerts (id),
---     channel   TEXT        NOT NULL,
---     status    TEXT        NOT NULL,
---     sent_at   TIMESTAMPTZ NOT NULL DEFAULT now()
--- );
+CREATE TABLE IF NOT EXISTS notifications (
+    id          BIGSERIAL PRIMARY KEY,
+    alert_id    BIGINT      NOT NULL REFERENCES alerts (id),
+    message     TEXT        NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications (created_at DESC);

@@ -32,8 +32,14 @@ public class RuleEngine {
     public void evaluate(String eventType) {
         List<Rule> rules = ruleService.findActiveByEventType(eventType);
         for (Rule rule : rules) {
-            long count = eventService.countSince(rule.eventType(), rule.windowMinutes());
-            if (count >= rule.threshold()) {
+            // Only count events newer than the rule's last alert boundary (its resolve/
+            // ack time), so resolving an alert fully resets the counter.
+            java.time.Instant after = alertService.lastAlertBoundary(rule.id());
+            // Hot path: sum pre-aggregated per-minute buckets instead of COUNT(*)-ing the
+            // whole raw-event window, so evaluation cost stays flat as traffic grows.
+            long count = eventService.countInWindow(rule.eventType(), rule.windowMinutes(), after);
+            // Alert fires only when the count EXCEEDS the threshold (e.g. threshold 3 -> 4+ events).
+            if (count > rule.threshold()) {
                 String message = String.format(
                         "%s: %d events of '%s' in %d min (threshold %d)",
                         rule.name(), count, rule.eventType(), rule.windowMinutes(), rule.threshold());

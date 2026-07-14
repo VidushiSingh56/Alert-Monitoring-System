@@ -1,9 +1,5 @@
 package com.alerting.alert;
 
-import com.alerting.config.Db;
-import com.alerting.model.Alert;
-import com.alerting.model.Rule;
-
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -11,6 +7,10 @@ import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
+
+import com.alerting.config.Db;
+import com.alerting.model.Alert;
+import com.alerting.model.Rule;
 
 /** Data access + lifecycle transitions for alerts. */
 public class AlertService {
@@ -64,6 +64,32 @@ public class AlertService {
                 }
             }
             return out;
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /**
+     * Boundary for counting fresh events: the most recent alert's latest lifecycle
+     * timestamp (resolved_at, else acknowledged_at, else created_at). Resolving an
+     * alert thus fully resets the counter — only events after resolution count next.
+     * Returns null if the rule has no alerts yet.
+     */
+public java.time.Instant lastAlertBoundary(long ruleId) {
+        String sql = """
+                SELECT GREATEST(created_at,
+                                COALESCE(acknowledged_at, created_at),
+                                COALESCE(resolved_at, created_at)) AS boundary
+                FROM alerts
+                WHERE rule_id = ?
+                ORDER BY created_at DESC
+                LIMIT 1
+                """;
+        try (Connection c = Db.conn(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setLong(1, ruleId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? toInstant(rs, "boundary") : null;
+            }
         } catch (SQLException e) {
             throw new RuntimeException(e);
         }
