@@ -14,12 +14,18 @@ CREATE TABLE IF NOT EXISTS rules (
 
 CREATE TABLE IF NOT EXISTS events (
     id          BIGSERIAL PRIMARY KEY,
+    event_id    UUID        NOT NULL DEFAULT gen_random_uuid(),
     service     TEXT,
     event_type  TEXT        NOT NULL,
     reason      TEXT,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     event_status TEXT        NOT NULL
 );
+
+-- Idempotency: the database rejects duplicate event_id values, so there is
+-- no check-then-insert race. EventService uses ON CONFLICT DO NOTHING to
+-- detect and gracefully handle duplicates without throwing an error.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_events_event_id ON events (event_id);
 
 CREATE INDEX IF NOT EXISTS idx_events_type_time ON events (event_type, created_at);
 

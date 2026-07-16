@@ -1,128 +1,10 @@
 # Architectural Decisions
 
-This document captures architectural decisions that are directly supported by the repository’s code, build files, and documentation. It does not claim broader rationale beyond what is evidenced in the project.
+This document records significant architectural decisions made during the implementation of the Alert Monitoring System. Each decision documents the problem, the chosen approach, alternatives considered, and the resulting trade-offs.
 
-## 1. Why Javalin
+---
 
-### Context
-The backend is implemented as a standalone Java service and needs a lightweight HTTP framework for routing, JSON handling, and local development.
-
-### Decision
-The project uses Javalin as the HTTP server framework.
-
-### Alternatives considered
-- A heavier framework such as Spring Boot was not chosen in the repository.
-- A custom servlet-based implementation was not introduced.
-
-### Consequences
-- The backend remains small and easy to run locally.
-- The service uses a light-weight web layer with simple controller-style routing.
-- The architecture favors simplicity over the broader ecosystem and infrastructure features that a larger framework might provide.
-
-## 2. Why Gradle
-
-### Context
-The repository includes a multi-part Java project with a backend application and a standalone simulator subproject.
-
-### Decision
-The project uses Gradle as the build and run system, with a committed wrapper so the build can be started without separate installation.
-
-### Alternatives considered
-- Maven is not used in the repository.
-- A manual build process or ad-hoc scripts were not adopted as the primary build mechanism.
-
-### Consequences
-- The project has a consistent build and execution path for the main application and the simulator.
-- Gradle supports the repository’s multi-module structure in a straightforward way.
-- The build setup is aligned with a Java-first development workflow.
-
-## 3. Why rule cache
-
-### Context
-The evaluation path is performance-sensitive because every incoming event can trigger rule evaluation. The repository explicitly documents that the hot path should avoid repeated database access for active rules.
-
-### Decision
-The system maintains an in-memory rule cache of active rules, indexed by event type, for fast lookup during evaluation.
-
-### Alternatives considered
-- Reading rules directly from PostgreSQL on every event evaluation was not chosen for the hot path.
-- A fully database-driven evaluation flow was not used as the primary design.
-
-### Consequences
-- Event evaluation can resolve matching rules from memory instead of the database.
-- The cache improves the hot-path read cost for frequently evaluated event types.
-- The design introduces cache maintenance logic and a write-through path to keep the cache consistent with the database.
-
-## 4. Why pre-aggregated counts
-
-### Context
-The system evaluates counts over time windows, and the repository explicitly calls out the cost of counting over a growing raw-event window.
-
-### Decision
-The implementation maintains per-minute event count buckets in a table called event_counts and uses them for evaluation instead of scanning raw events for every check.
-
-### Alternatives considered
-- Re-scanning the full events table for each evaluation was explicitly described as the less scalable approach.
-- A more complex stream-processing or materialized-aggregation architecture was not introduced in this repository.
-
-### Consequences
-- Evaluation becomes cheaper for repeated checks over a sliding window.
-- The design adds a small amount of bookkeeping during ingestion to maintain the aggregate buckets.
-- The system still keeps raw events for auditability and listing, while using the aggregate table for hot-path evaluation.
-
-## 5. Why synchronous evaluation
-
-### Context
-The current API accepts an event and immediately evaluates rules in the same request flow.
-
-### Decision
-The system performs rule evaluation synchronously in the request handling path after ingesting an event.
-
-### Alternatives considered
-- An asynchronous queue-based pipeline is not present in the codebase.
-- A background worker model was not implemented in the current design.
-
-### Consequences
-- The request path is simple and easy to reason about for an MVP.
-- The system is tightly coupled to request latency and the capacity of the application process.
-- Burst traffic and higher load can directly affect the caller experience, which is also reflected in the project status notes.
-
-## 6. Why PostgreSQL
-
-### Context
-The repository needs a persistent store for rules, events, alerts, notifications, and aggregated counters, and the README explicitly identifies PostgreSQL as the backing database.
-
-### Decision
-The project uses PostgreSQL as the source of truth for domain data and schema initialization.
-
-### Alternatives considered
-- In-memory persistence or a simpler file-based store was not adopted.
-- No other database engine is implemented in the repository.
-
-### Consequences
-- The system gains a durable relational store for rules, alerts, and notifications.
-- The schema is explicit and can be initialized automatically at startup.
-- The application design is shaped around SQL access patterns and relational data modeling.
-
-## 7. Why a simple layered service structure
-
-### Context
-The project is intentionally presented as a small, readable backend with controllers, services, models, and evaluation logic.
-
-### Decision
-The code is organized into controller and service classes with a clear separation between HTTP handling, business logic, and data access.
-
-### Alternatives considered
-- A more elaborate domain-driven or framework-heavy architecture was not introduced.
-- A single monolithic class structure was avoided in favor of modest separation.
-
-### Consequences
-- The codebase is easier to understand and extend for a learning-oriented project.
-- The architecture remains intentionally lightweight and approachable.
-- It is well suited to an MVP rather than a large distributed system.
-
-
-# 8. Hybrid Event Counting
+# 1. Why Javalin
 
 ## Status
 
@@ -130,23 +12,365 @@ Accepted
 
 ## Context
 
-Threshold evaluation originally used COUNT(*) over raw events.
+The backend is a standalone Java service exposing REST APIs for event ingestion, rule management, alerts, notifications, and dashboard metrics.
 
-Load testing showed repeated range-count queries became the primary bottleneck.
-
-A minute-level aggregation table (`event_counts`) was introduced.
-
-However, aggregating by minute caused false alerts after resolving an alert mid-minute because events before the resolution boundary were still included.
+The project required a lightweight HTTP framework with minimal configuration and a fast development cycle.
 
 ## Decision
 
-Implement a hybrid counting strategy:
+Use **Javalin** as the web framework.
 
-- Use pre-aggregated buckets for complete minutes.
-- Use an exact COUNT(*) query for the partial boundary minute.
+## Alternatives Considered
+
+- Spring Boot
+- Java Servlets
+- Micronaut
 
 ## Consequences
 
-- Correct alert behavior after resolution.
-- Maintains the performance benefits of aggregation.
-- Reads O(window_minutes) bucket rows plus at most one minute of raw events.
+- Small dependency footprint.
+- Fast application startup.
+- Simple routing model.
+- Less infrastructure compared to Spring Boot.
+
+---
+
+# 2. Why Gradle
+
+## Status
+
+Accepted
+
+## Context
+
+The repository contains multiple Java modules including the backend service and a standalone load simulator.
+
+## Decision
+
+Use **Gradle** with the Gradle Wrapper.
+
+## Alternatives Considered
+
+- Maven
+- Manual build scripts
+
+## Consequences
+
+- Simple multi-module builds.
+- Easy project setup.
+- Consistent developer workflow.
+
+---
+
+# 3. Why PostgreSQL
+
+## Status
+
+Accepted
+
+## Context
+
+The application requires durable storage for:
+
+- events
+- rules
+- alerts
+- notifications
+- aggregated event counts
+
+## Decision
+
+Use PostgreSQL as the system of record.
+
+## Alternatives Considered
+
+- Embedded databases
+- File-based persistence
+- NoSQL databases
+
+## Consequences
+
+- ACID transactions.
+- Strong consistency.
+- Rich SQL support.
+- Native support for unique constraints used by idempotency.
+
+---
+
+# 4. Why Layered Architecture
+
+## Status
+
+Accepted
+
+## Context
+
+The project is intended to remain readable while separating HTTP concerns from business logic and persistence.
+
+## Decision
+
+Organize the application into:
+
+- Controllers
+- Services
+- Models
+- Configuration
+
+## Alternatives Considered
+
+- Single-class implementation
+- Domain-driven architecture
+- Framework-heavy layering
+
+## Consequences
+
+- Easier testing.
+- Better separation of responsibilities.
+- Simple navigation through the codebase.
+
+---
+
+# 5. Why Rule Cache
+
+## Status
+
+Accepted
+
+## Context
+
+Every incoming event may trigger rule evaluation.
+
+Reading active rules from PostgreSQL for every event would introduce unnecessary database reads on the critical request path.
+
+## Decision
+
+Maintain an in-memory cache of active rules indexed by event type.
+
+The cache is updated whenever rules are created, modified, activated, or deleted.
+
+## Alternatives Considered
+
+- Query PostgreSQL during every evaluation.
+- External cache (Redis).
+
+## Consequences
+
+- Eliminates database reads from the hot path.
+- Faster rule lookup.
+- Introduces cache synchronization logic.
+
+---
+
+# 6. Why Hybrid Event Counting
+
+## Status
+
+Accepted
+
+## Context
+
+The original implementation evaluated thresholds by executing a `COUNT(*)` query over raw events within the configured sliding window.
+
+Load testing showed that repeated range-count queries became the primary scalability bottleneck.
+
+Minute-level aggregation (`event_counts`) greatly improved performance but introduced incorrect counts immediately after alert resolution because partial-minute events before the resolution boundary were still included.
+
+## Decision
+
+Adopt a hybrid counting strategy.
+
+- Complete minutes use pre-aggregated buckets.
+- The active boundary minute uses an exact `COUNT(*)` query.
+
+## Alternatives Considered
+
+- Full raw-event scans.
+- Bucket-only aggregation.
+- Stream-processing framework.
+
+## Consequences
+
+- Preserves correctness around alert resolution.
+- Eliminates expensive full-window scans.
+- Evaluation cost scales with configured window size rather than raw event volume.
+- Requires maintaining aggregated buckets during ingestion.
+
+---
+
+# 7. Why Synchronous Rule Evaluation
+
+## Status
+
+Accepted (Temporary MVP Decision)
+
+## Context
+
+The MVP prioritizes simplicity and deterministic request processing.
+
+## Decision
+
+Evaluate rules synchronously immediately after event ingestion.
+
+## Alternatives Considered
+
+- Kafka
+- RabbitMQ
+- Background workers
+
+## Consequences
+
+Advantages:
+
+- Simple request flow.
+- Easy debugging.
+- No eventual consistency.
+
+Disadvantages:
+
+- Client waits for evaluation.
+- Limited burst handling.
+- Throughput tied to evaluation latency.
+
+This decision is expected to change in a future architecture revision.
+
+---
+
+# 8. Why Database-Enforced Idempotency
+
+## Status
+
+Accepted
+
+## Context
+
+Distributed systems commonly use at-least-once delivery.
+
+Network failures or client retries can cause duplicate event deliveries.
+
+Without idempotency:
+
+- duplicate events inflate counts
+- duplicate alerts are created
+- duplicate notifications are generated
+
+## Decision
+
+Each logical event carries a client-generated UUID (`eventId`).
+
+The database enforces uniqueness using:
+
+```
+UNIQUE(events.event_id)
+```
+
+Event persistence uses PostgreSQL's atomic:
+
+```sql
+INSERT ... ON CONFLICT DO NOTHING
+```
+
+Duplicate deliveries are acknowledged successfully but skip:
+
+- event persistence
+- bucket updates
+- rule evaluation
+- alert generation
+- notification creation
+
+## Alternatives Considered
+
+- SELECT then INSERT
+- Distributed locking
+- External idempotency store
+
+## Consequences
+
+- Exactly-once processing for logical business events.
+- Eliminates race conditions.
+- Single database round-trip.
+- Simplifies application logic.
+
+---
+
+# 9. Why Atomic INSERT ... ON CONFLICT
+
+## Status
+
+Accepted
+
+## Context
+
+A duplicate check implemented as:
+
+```
+SELECT
+
+↓
+
+INSERT
+```
+
+can fail under concurrent requests because two clients may both observe that the event does not yet exist.
+
+## Decision
+
+Use PostgreSQL's atomic:
+
+```sql
+INSERT ... ON CONFLICT DO NOTHING
+```
+
+instead of separate existence checks.
+
+## Alternatives Considered
+
+- SELECT followed by INSERT
+- Explicit database locking
+- Application synchronization
+
+## Consequences
+
+- Atomic duplicate detection.
+- Race-condition free.
+- Lower database latency.
+- Simpler implementation.
+
+---
+
+# 10. Why Alert Idempotency
+
+## Status
+
+Accepted
+
+## Context
+
+Repeated threshold evaluations should not create multiple OPEN alerts for the same rule.
+
+## Decision
+
+Enforce a partial unique index allowing only one OPEN alert per rule.
+
+## Alternatives Considered
+
+- Application-side checks.
+- Periodic deduplication jobs.
+
+## Consequences
+
+- Prevents duplicate OPEN alerts.
+- Database guarantees consistency.
+- Simplifies alert creation logic.
+
+---
+
+# Future Decisions
+
+The following architectural decisions are expected in future milestones:
+
+- Kafka-based asynchronous ingestion.
+- Event retention and partitioning.
+- Authentication and authorization.
+- Distributed deployment.
+- Observability platform.
+- Notification delivery architecture.

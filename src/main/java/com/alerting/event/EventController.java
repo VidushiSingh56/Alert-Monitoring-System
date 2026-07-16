@@ -6,6 +6,7 @@ import io.javalin.Javalin;
 import io.javalin.http.Context;
 
 import java.util.Map;
+import java.util.UUID;
 
 /** HTTP routes for event ingestion. */
 public class EventController {
@@ -30,7 +31,7 @@ public class EventController {
         ctx.json(events.findRecent(eventType, limit));
     }
 
-    public record IngestReq(String service, String eventType, String reason) {
+    public record IngestReq(String service, String eventType, String reason, UUID eventId) {
     }
 
     private void ingest(Context ctx) {
@@ -39,9 +40,12 @@ public class EventController {
             ctx.status(400).json(Map.of("error", "eventType is required"));
             return;
         }
-        Event event = events.ingest(r.service(), r.eventType(), r.reason());
-        // Synchronous evaluation — no queue in the MVP.
-        engine.evaluate(event.eventType());
-        ctx.status(201).json(event);
+        EventService.IngestResult result = events.ingest(r.service(), r.eventType(), r.reason(), r.eventId());
+        // Only evaluate rules for genuinely new events — duplicates must not
+        // trigger evaluation, alerts, or notifications a second time.
+        if (!result.isDuplicate()) {
+            engine.evaluate(result.event().eventType());
+        }
+        ctx.status(result.isDuplicate() ? 200 : 201).json(result.event());
     }
 }

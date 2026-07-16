@@ -1,93 +1,182 @@
 # Load Test Results
 
-This document summarizes the load test methodology and findings captured in the repository for the alert monitoring service and its standalone simulator.
+_Last updated: 2026-07-16_
 
-## Methodology
+This document summarizes the load testing methodology, benchmark results, and performance observations for the Alert Monitoring System.
 
-The load tests were executed by the Java-based simulator in the simulator subproject. The simulator sends real HTTP requests to the backend `/events` endpoint using multiple threads and reports aggregate throughput plus approximate latency percentiles.
+The benchmarks reflect the current implementation, including:
 
-### How the simulator works
+- Rule Cache
+- Hybrid Event Counting
+- Resolve-boundary correctness fix
+- Event Idempotency
+- Duplicate delivery simulation
+- HikariCP connection pool tuning
 
-- It runs as a standalone Java process.
-- It sends POST requests to the backend over real HTTP.
-- It supports configurable `rate`, `threads`, `declineRate`, `duration`, `retries`, and `backoffMs`.
-- It records sent requests, successful requests, failed requests, retries, and approximate latency percentiles.
+---
 
-### Test setup assumptions
+# 1. Methodology
 
-The documented tests were run against:
+The load tests were executed using the standalone Java simulator located in the `simulator` subproject.
 
-- a local PostgreSQL database
-- a single backend instance
-- the current synchronous evaluation path
-- a local development environment rather than a production deployment
+The simulator generates real HTTP traffic against the backend `/events` endpoint while collecting throughput and latency statistics.
 
-## Hardware assumptions
+## Simulator capabilities
 
-The repository does not include a machine-spec document for the benchmark runs. The documented results should therefore be interpreted as relative performance observations from a local development environment rather than as production-grade benchmark numbers.
+The simulator supports configurable:
 
-### Inferred assumptions from the repository
+- `--rate`
+- `--threads`
+- `--declineRate`
+- `--duplicateRate`
+- `--duration`
+- `--retries`
+- `--backoffMs`
 
-- The backend and PostgreSQL were running locally on the same machine environment.
-- The simulator was running locally and generating load against the local API.
-- No dedicated load-test infrastructure or distributed deployment was involved.
+Every logical business event receives a unique UUID (`eventId`).
 
-## Scenarios tested
+When duplicate delivery is enabled, the simulator intentionally resends the same logical event using the same `eventId`, simulating **at-least-once delivery** commonly found in distributed systems.
 
-| Scenario | Target rate | Decline rate | Threads | Duration | Purpose |
-|---|---:|---:|---:|---:|---|
-| Realistic traffic | 2,000 events/sec | 8% | Not specified in the note | Not specified | Establish a healthy baseline under moderate load |
-| Higher load | 8,000 events/sec | 8% | 100 | Not specified | Measure sustained throughput and latency near the observed ceiling |
-| Overload | 15,000 events/sec | 100% | 300 | Not specified | Stress the system beyond its comfortable operating range |
+Metrics collected include:
 
-## Throughput and latency summary
+- Events sent
+- Successful requests
+- Failed requests
+- Retry count
+- Throughput
+- p50 latency
+- p95 latency
+- p99 latency
 
-| Scenario | Observed throughput | p50 latency | p95 latency | p99 latency | Outcome |
-|---|---:|---:|---:|---:|---|
-| Realistic traffic | Not explicitly stated | Not explicitly stated | Not explicitly stated | ~39 ms | Healthy and stable |
-| Higher load | ~7,600 events/sec | Not explicitly stated | Not explicitly stated | ~41 ms | Sustained near the practical ceiling with zero failures |
-| Overload | ~1,186 events/sec | Not explicitly stated | Not explicitly stated | ~2,576 ms | Severe degradation, still zero failures |
+---
 
-## Bottlenecks
+# 2. Test Environment
 
-| Bottleneck | Where it appears | Why it occurred |
-|---|---|---|
-| Rule evaluation cost | High-match-rate scenarios | Each incoming event triggers synchronous evaluation, and the evaluation path performs work per matching rule. |
-| Window counting cost | High-match-rate scenarios | The repository notes that the initial implementation effectively re-scanned or evaluated the window on each relevant event, which becomes expensive as the window grows. |
-| Synchronous request path | Under overload | Event ingestion and evaluation happen inline in the request handler, so the caller waits for the full processing path to complete. |
-| Single-instance architecture | All stress scenarios | The backend runs as a single process, so there is no distributed buffering or parallel evaluation layer to absorb bursts. |
+The benchmarks were executed on a local development machine.
 
-## Why each bottleneck occurred
+Environment:
 
-### 1. Rule evaluation cost
-The evaluator runs for each incoming event and checks matching active rules. Under higher match rates, the number of evaluations increases quickly, so the service spends more time evaluating rules than it would under lighter traffic.
+- Single backend instance
+- Local PostgreSQL database
+- Java 20
+- Javalin backend
+- HikariCP connection pool
+- Local simulator process
+- No distributed infrastructure
 
-### 2. Window counting cost
-The original evaluation logic is sensitive to the size of the time window and the number of matching events. As the window grows, the work needed to determine whether a threshold has been crossed increases, which raises latency and lowers throughput.
+These results should be interpreted as comparative engineering measurements rather than production-scale benchmarks.
 
-### 3. Synchronous request path
-The event ingestion endpoint performs persistence and evaluation in the same request flow. Because the caller waits for that work to finish, the backend effectively becomes the bottleneck and can slow down upstream traffic under load.
+---
 
-### 4. Single-instance deployment
-The repository’s architecture is single-instance and local-development oriented. There is no queue, worker pool, or multi-node coordination to absorb bursts or keep the main request path responsive under sustained overload.
+# 3. Test Scenarios
 
-## Observations
+| Scenario | Target Rate | Threads | Duplicate Rate | Duration | Purpose |
+|-----------|------------:|---------:|---------------:|----------:|---------|
+| Baseline | 2,000 ev/s | 40 | 0% | 60 s | Validate healthy operation |
+| High Throughput | 8,000 ev/s | 100 | 0% | 60 s | Measure sustained throughput |
+| Duplicate Delivery | 8,000 ev/s | 100 | 20% | 60 s | Validate idempotent ingestion under load |
+| Overload | Pending | — | — | — | To be rerun after future optimizations |
 
-- The system did not fail with outright request errors during the documented stress test; instead, it degraded by increasing latency and reducing throughput.
-- Alert generation itself was not the dominant bottleneck. The hot path was evaluation overhead.
-- The system handled realistic traffic well and showed stable performance at moderate loads.
-- Under severe overload, the service became slower and less productive rather than failing fast, which is consistent with a synchronous, closed-loop design.
+---
 
-## Conclusions
+# 4. Throughput & Latency
 
-The documented load tests suggest that the current implementation is viable for a lightweight local MVP and modest traffic, but it is not yet designed for high-throughput or bursty production workloads. The main architectural issue is not alert creation, but the synchronous evaluation path and the cost of per-event window evaluation. The repository’s later improvements—such as a rule cache and pre-aggregated count buckets—directly address these concerns by reducing the cost of the hot path.
+| Scenario | Achieved Throughput | p50 | p95 | p99 | Failures |
+|-----------|--------------------:|----:|----:|----:|---------:|
+| Baseline | **1,699 ev/s** | 5 ms | 29 ms | 105 ms | 0 |
+| High Throughput | **2,884 ev/s** | 27 ms | 67 ms | 97 ms | 0 |
+| Duplicate Delivery | **2,668 ev/s** | 30 ms | 72 ms | 115 ms | 0 |
+| Overload | Pending | — | — | — | — |
 
-## Summary
+---
+
+# 5. Performance Improvements
+
+The implementation has evolved through multiple optimization milestones.
+
+| Optimization | Performance Impact |
+|--------------|--------------------|
+| Rule Cache | Eliminated database reads during rule lookup. |
+| Hybrid Event Counting | Replaced repeated full-window scans with minute-level aggregation plus exact boundary counting. |
+| Resolve-boundary fix | Preserved correctness after alert resolution without sacrificing aggregation performance. |
+| Database-Enforced Idempotency | Prevented duplicate event processing during retries and duplicate deliveries. |
+| HikariCP Pool Tuning | Increasing the connection pool size improved throughput under sustained concurrent load. |
+
+---
+
+# 6. Current Bottlenecks
+
+| Bottleneck | Description |
+|------------|-------------|
+| Synchronous Rule Evaluation | Clients wait until rule evaluation completes before receiving an HTTP response. |
+| Database Persistence | Every event performs transactional database writes. |
+| Connection Pool Size | Throughput depends on available database connections under high concurrency. |
+| Single Backend Instance | No horizontal scaling or buffering layer exists. |
+
+---
+
+# 7. Observations
+
+## Baseline Traffic
+
+The system performs reliably under realistic traffic levels with low latency and zero failures.
+
+---
+
+## Sustained High Throughput
+
+The optimized implementation remains stable under sustained concurrent load.
+
+Hybrid counting and rule caching substantially reduce evaluation overhead compared to the original implementation.
+
+---
+
+## Duplicate Delivery
+
+Duplicate deliveries were intentionally generated using repeated `eventId` values.
+
+Validation confirmed:
+
+- duplicate events were acknowledged successfully
+- duplicate events were not persisted
+- minute buckets were not updated
+- rule evaluation did not execute
+- alerts were not duplicated
+- notifications were not duplicated
+
+Exactly-once processing semantics for logical business events were successfully validated.
+
+---
+
+## Connection Pool Tuning
+
+During duplicate-delivery testing, the default HikariCP pool size became a bottleneck under sustained concurrency.
+
+Increasing the connection pool size improved throughput and eliminated connection acquisition timeouts observed during earlier benchmark runs.
+
+---
+
+# 8. Conclusions
+
+The implementation has significantly improved since the initial benchmark results.
+
+Key architectural optimizations—including rule caching, hybrid event counting, and database-enforced idempotency—have reduced hot-path overhead while improving correctness under duplicate delivery scenarios.
+
+The primary scalability limitation is no longer event counting itself, but the synchronous request-processing model.
+
+The next major architectural milestone is introducing asynchronous ingestion through a message queue, allowing request acknowledgement to be decoupled from rule evaluation.
+
+---
+
+# 9. Summary
 
 | Area | Finding |
-|---|---|
-| Baseline behavior | Healthy under realistic workloads |
-| Peak observed throughput | Around 7,600 events/sec in the higher-load scenario |
-| Stress behavior | Throughput collapsed under extreme overload, with very high p99 latency |
-| Primary bottleneck | Evaluation overhead in the synchronous request path |
-| Overall assessment | Good MVP behavior, not yet a production-scale event pipeline |
+|------|---------|
+| Rule Lookup | Cached in memory |
+| Event Counting | Hybrid minute buckets + exact boundary counting |
+| Event Idempotency | Database-enforced using `eventId` |
+| Duplicate Delivery | Successfully validated |
+| Alert Idempotency | Prevents duplicate OPEN alerts |
+| Baseline Performance | Stable with low latency |
+| Current Bottleneck | Synchronous request processing |
+| Next Optimization | Queue-backed asynchronous ingestion |

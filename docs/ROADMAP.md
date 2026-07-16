@@ -1,141 +1,275 @@
-# Roadmap — Real-Time Event-Driven Notification Platform
+# Roadmap — Real-Time Event-Driven Alert Monitoring Platform
 
-This roadmap turns the current alerting MVP into a production-grade, event-driven notification platform aligned with the project guidance in AGENTS.md. It is structured as a sequence of milestones that progressively improve scalability, reliability, observability, and maintainability without introducing unnecessary complexity.
+This roadmap describes the planned evolution of the Alert Monitoring System from a synchronous MVP into a production-grade event-driven alerting platform. Each milestone builds upon the previous one while preserving correctness, scalability, and maintainability.
 
-## Milestone 1 — Harden the current MVP foundation
+---
 
-- Objective: Stabilize the existing rules, event ingestion, alert lifecycle, and notification flow so the system is easier to evolve.
-- Why it matters: The current codebase already implements the core workflow, but it still relies on synchronous processing and simple persistence. A stable foundation is required before introducing distributed components.
-- Expected learning outcome: Stronger understanding of request handling, persistence boundaries, lifecycle state transitions, and operational tradeoffs in a small backend service.
-- Resume impact: Demonstrates that the project can move from a prototype to a disciplined, maintainable backend service.
-- Estimated difficulty: Medium
-- Dependencies: Existing Java/Javalin backend, PostgreSQL schema, current frontend pages
-- Completion status: In progress / partially complete
+# Milestone 1 — Optimize Rule Evaluation ✅
 
-### Scope
-- Improve request validation and error handling.
-- Clarify lifecycle semantics for alerts and notifications.
-- Document operational behavior and configuration expectations.
-- Add basic test coverage around core business logic.
+## Objective
 
-## Milestone 2 — Improve correctness and reliability
+Improve the performance and correctness of the synchronous evaluation pipeline while keeping the overall architecture simple.
 
-- Objective: Make the platform resilient to duplicate events, retries, and transient failures.
-- Why it matters: The current system is vulnerable to double-counting and inconsistent behavior under retry conditions. Reliability is a key requirement for any production-grade event platform.
-- Expected learning outcome: Practical experience with idempotency, retry semantics, transaction boundaries, duplicate-event handling, and failure recovery.
-- Resume impact: Highlights the ability to design for fault tolerance rather than optimistic success.
-- Estimated difficulty: Medium
-- Dependencies: Milestone 1
-- Completion status: Not started
+## Why it mattered
 
-### Scope
-- Introduce an event idempotency strategy.
-- Add client- or server-generated deduplication keys.
-- Ensure retries do not create duplicate alerts or notifications.
-- Strengthen transaction handling around event ingestion and tally updates.
+Initial implementations evaluated rules by repeatedly querying raw events, making rule evaluation the primary bottleneck during load testing.
 
-## Milestone 3 — Decouple ingestion from evaluation
+## Completed Work
 
-- Objective: Move from synchronous inline evaluation to an asynchronous event pipeline.
-- Why it matters: The current synchronous path makes the system sensitive to burst traffic and increases tail latency. A decoupled workflow is essential for scalability.
-- Expected learning outcome: Experience designing buffered pipelines, producer/consumer patterns, and asynchronous processing in a distributed-style architecture.
-- Resume impact: Signals readiness to work on real-world event-driven systems rather than simple request-response services.
-- Estimated difficulty: High
-- Dependencies: Milestone 2
-- Completion status: Not started
+- Implemented in-memory rule cache indexed by event type.
+- Introduced hybrid event counting using:
+  - minute-level aggregated buckets (`event_counts`)
+  - exact `COUNT(*)` for the partial boundary minute.
+- Fixed resolve-boundary correctness after alert resolution.
+- Added cache diagnostics endpoint.
+- Updated architecture and load testing documentation.
 
-### Scope
-- Introduce a message broker such as Kafka or another durable queue.
-- Separate event ingestion from rule evaluation and notification handling.
-- Build a clear contract between producers and consumers.
-- Preserve ordering and delivery guarantees where appropriate.
+## Learning Outcomes
 
-## Milestone 4 — Introduce a real-time notification delivery layer
+- Cache design
+- Sliding-window algorithms
+- Hybrid aggregation strategies
+- Performance optimization
+- Cache consistency
 
-- Objective: Expand notifications beyond persistence and log output to real delivery channels.
-- Why it matters: The current implementation stores notifications but does not yet deliver them through external channels. A notification platform needs real transport mechanisms.
-- Expected learning outcome: Understanding of outbound integration design, channel abstraction, retries, and delivery state tracking.
-- Resume impact: Shows the ability to evolve a backend into a multi-channel notification system.
-- Estimated difficulty: Medium
-- Dependencies: Milestone 3
-- Completion status: Not started
+## Resume Impact
 
-### Scope
-- Support multiple channels such as email, Slack, webhooks, or WebSockets.
-- Model delivery status per notification attempt.
-- Introduce retries and failure handling for channel dispatch.
-- Keep channel-specific logic behind a clean interface.
+Demonstrates optimization of a hot request path using caching and pre-aggregation while preserving correctness.
 
-## Milestone 5 — Build observability and operational readiness
+**Status:** ✅ Completed
 
-- Objective: Make the platform observable in production-like conditions.
-- Why it matters: The current system has limited observability, which weakens debugging, capacity planning, and incident response. Production systems require metrics, logs, and traces by default.
-- Expected learning outcome: Hands-on experience with monitoring, structured logs, metrics collection, alerting, and performance diagnostics.
-- Resume impact: Demonstrates readiness for real production operations and incident management.
-- Estimated difficulty: Medium
-- Dependencies: Milestones 3 and 4
-- Completion status: Not started
+---
 
-### Scope
-- Add structured logging and correlation IDs.
-- Expose operational metrics through Prometheus-style instrumentation.
-- Integrate Grafana-style dashboard views or equivalent monitoring surfaces.
-- Add health, readiness, and dependency checks.
+# Milestone 2 — Improve Correctness & Reliability ✅
 
-## Milestone 6 — Improve scalability and cost efficiency
+## Objective
 
-- Objective: Ensure the platform can handle high event volume while staying maintainable.
-- Why it matters: The current benchmark results show that evaluation cost becomes a bottleneck under heavy traffic. Scaling should be addressed with architecture, not just more hardware.
-- Expected learning outcome: Better understanding of throughput limits, hot-path optimization, data model design, and horizontal scaling tradeoffs.
-- Resume impact: Shows ability to reason about performance bottlenecks and scale systems intentionally.
-- Estimated difficulty: High
-- Dependencies: Milestones 3 and 5
-- Completion status: Not started
+Guarantee exactly-once processing for logical business events despite retries and duplicate deliveries.
 
-### Scope
-- Evaluate whether additional aggregation layers or materialized views are needed.
-- Improve queue and worker throughput.
-- Revisit storage and retention strategy for high-volume event data.
-- Introduce horizontal scaling considerations for stateless and stateful components.
+## Why it mattered
 
-## Milestone 7 — Add security and platform hardening
+Distributed systems commonly operate with at-least-once delivery. Duplicate event deliveries must not inflate counts or generate duplicate alerts.
 
-- Objective: Prepare the platform for broader use beyond local development.
-- Why it matters: The current system lacks authentication, rate limiting, and stronger deployment safeguards. These are core requirements for a production-grade platform.
-- Expected learning outcome: Familiarity with common service-hardening concerns, including access control, request throttling, and secure configuration.
-- Resume impact: Demonstrates that the system can be treated as a secure service rather than a demo API.
-- Estimated difficulty: Medium
-- Dependencies: Milestones 3 and 5
-- Completion status: Not started
+## Completed Work
 
-### Scope
-- Add authentication and authorization.
-- Introduce API rate limiting and request validation.
-- Lock down CORS and sensitive configuration handling.
-- Harden deployment configuration and secrets management.
+- Introduced client-generated `eventId` (UUID).
+- Added unique constraint on `events.event_id`.
+- Implemented atomic
 
-## Milestone 8 — Evolve toward a multi-service platform
+```sql
+INSERT ... ON CONFLICT DO NOTHING
+```
 
-- Objective: Transition from a single-service prototype to a distributed platform architecture.
-- Why it matters: The long-term vision is an event-driven system that can scale independently across ingestion, rule evaluation, and notification delivery.
-- Expected learning outcome: Experience designing multi-service boundaries, service contracts, deployment topology, and operational ownership.
-- Resume impact: Strongly positions the project as a serious distributed-systems implementation.
-- Estimated difficulty: High
-- Dependencies: All prior milestones
-- Completion status: Planned
+- Prevented duplicate:
+  - event persistence
+  - bucket updates
+  - rule evaluation
+  - alert generation
+  - notification generation
+- Extended simulator with duplicate-delivery support.
+- Validated duplicate-delivery scenarios through load testing.
 
-### Scope
-- Split responsibilities across services where appropriate.
-- Introduce shared contracts for event ingestion and notification dispatch.
-- Add deployment and infrastructure improvements around containers and environment separation.
-- Continue to preserve maintainability and clarity as complexity grows.
+## Learning Outcomes
 
-## Suggested execution order
+- Idempotency
+- Transaction boundaries
+- Exactly-once processing
+- Atomic SQL operations
+- Distributed systems reliability
 
-1. Stabilize and test the existing MVP.
-2. Improve correctness and reliability.
-3. Introduce asynchronous processing.
-4. Add real notification channels.
-5. Build observability and production readiness.
-6. Scale and harden the platform.
-7. Evolve into a multi-service architecture.
+## Resume Impact
+
+Shows practical implementation of idempotency and fault-tolerant event ingestion.
+
+**Status:** ✅ Completed
+
+---
+
+# Milestone 3 — Asynchronous Event Ingestion 🚧
+
+## Objective
+
+Decouple HTTP request handling from rule evaluation using a durable message queue.
+
+## Why it matters
+
+The current synchronous architecture couples request latency to evaluation cost and limits burst handling.
+
+## Planned Work
+
+- Introduce Kafka (or equivalent).
+- Publish newly ingested events to the queue.
+- Build background consumers.
+- Move rule evaluation to consumers.
+- Move notification generation to consumers.
+- Preserve event idempotency.
+- Return immediate acknowledgement after successful ingestion.
+
+## Learning Outcomes
+
+- Event-driven architecture
+- Producer/consumer patterns
+- Queue semantics
+- Eventual consistency
+- Distributed processing
+
+## Resume Impact
+
+Transforms the project into a true event-driven backend architecture.
+
+**Status:** 🚧 Next Milestone
+
+---
+
+# Milestone 4 — Multi-Channel Notification Delivery
+
+## Objective
+
+Support real notification delivery channels instead of console logging.
+
+## Planned Work
+
+- Email notifications
+- Slack integration
+- Webhooks
+- WebSocket support
+- Delivery status tracking
+- Retry policies
+
+## Learning Outcomes
+
+- External integrations
+- Retry strategies
+- Delivery guarantees
+- Channel abstraction
+
+**Status:** Planned
+
+---
+
+# Milestone 5 — Observability & Operations
+
+## Objective
+
+Provide production-grade visibility into system behavior.
+
+## Planned Work
+
+- Structured logging
+- Correlation IDs
+- Prometheus metrics
+- Grafana dashboards
+- Health endpoints
+- Distributed tracing
+
+## Learning Outcomes
+
+- Monitoring
+- Incident debugging
+- Operational readiness
+
+**Status:** Planned
+
+---
+
+# Milestone 6 — Scalability Improvements
+
+## Objective
+
+Increase throughput while maintaining correctness.
+
+## Planned Work
+
+- Queue tuning
+- Consumer scaling
+- Event retention
+- PostgreSQL partitioning
+- Worker concurrency
+- Horizontal scaling
+
+## Learning Outcomes
+
+- Capacity planning
+- Throughput optimization
+- Distributed scaling
+
+**Status:** Planned
+
+---
+
+# Milestone 7 — Security & Hardening
+
+## Objective
+
+Prepare the platform for production deployment.
+
+## Planned Work
+
+- Authentication
+- Authorization
+- Rate limiting
+- Secure configuration
+- Versioned database migrations
+- Deployment hardening
+
+## Learning Outcomes
+
+- Secure backend design
+- API protection
+- Operational security
+
+**Status:** Planned
+
+---
+
+# Milestone 8 — Distributed Platform Evolution
+
+## Objective
+
+Evolve the system from a single service into independently deployable components.
+
+## Planned Work
+
+- Separate ingestion service
+- Rule evaluation service
+- Notification service
+- Independent deployment
+- Service contracts
+- Containerization
+
+## Learning Outcomes
+
+- Distributed systems
+- Service decomposition
+- Deployment architecture
+
+**Status:** Planned
+
+---
+
+# Current Progress
+
+| Milestone | Status |
+|-----------|--------|
+| Rule Cache & Hybrid Counting | ✅ Completed |
+| Event Idempotency | ✅ Completed |
+| Async Event Ingestion | 🚧 Next |
+| Notification Channels | ⏳ Planned |
+| Observability | ⏳ Planned |
+| Scalability Improvements | ⏳ Planned |
+| Security & Hardening | ⏳ Planned |
+| Distributed Architecture | ⏳ Planned |
+
+---
+
+# Long-Term Vision
+
+The project aims to evolve from a synchronous alerting MVP into a production-ready, event-driven monitoring platform featuring:
+
+- Durable asynchronous event ingestion
+- Horizontally scalable processing
+- Exactly-once event handling
+- Multi-channel notifications
+- Production-grade observability
+- Secure APIs
+- Distributed deployment architecture

@@ -1,0 +1,6 @@
+{
+  "eventId": "11111111-1111-1111-1111-111111111111",
+  "service": "payment-service",
+  "eventType": "PAYMENT_DECLINED",
+  "reason": "BANK_TIMEOUT"
+}

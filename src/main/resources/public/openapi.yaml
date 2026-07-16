@@ -286,6 +286,7 @@ components:
       type: object
       properties:
         id: { type: integer, format: int64 }
+        eventId: { type: string, format: uuid, example: a1b2c3d4-e5f6-7890-abcd-ef1234567890 }
         service: { type: string, example: payment-service }
         eventType: { type: string, example: PAYMENT_DECLINED }
         reason: { type: string, example: BANK_TIMEOUT }
@@ -296,6 +297,7 @@ components:
       type: object
       required: [eventType]
       properties:
+        eventId: { type: string, format: uuid, example: a1b2c3d4-e5f6-7890-abcd-ef1234567890, description: "Client-generated idempotency key. Generated server-side if omitted." }
         service: { type: string, example: payment-service }
         eventType: { type: string, example: PAYMENT_DECLINED }
         reason: { type: string, example: BANK_TIMEOUT }

@@ -7,6 +7,7 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -31,13 +32,14 @@ public class Simulator {
         int threads = Integer.parseInt(opt.getOrDefault("threads", "4"));
         long durationSec = Long.parseLong(opt.getOrDefault("duration", "0"));
         double declineRate = Double.parseDouble(opt.getOrDefault("declineRate", "100"));
+        double duplicateRate = Double.parseDouble(opt.getOrDefault("duplicateRate", "0"));
         int maxRetries = Integer.parseInt(opt.getOrDefault("retries", "3"));
         long backoffMs = Long.parseLong(opt.getOrDefault("backoffMs", "100"));
         String scenario = opt.getOrDefault("scenario", "payment-gateway-failure");
         String service = opt.getOrDefault("service", "payment-service");
         String endpoint = url + "/events";
 
-        banner(scenario, rate, declineRate, threads, durationSec, endpoint);
+        banner(scenario, rate, declineRate, threads, durationSec, endpoint, duplicateRate);
 
         Metrics metrics = new Metrics();
         HttpClient client = HttpClient.newBuilder()
@@ -59,10 +61,14 @@ public class Simulator {
                 long next = System.nanoTime();
                 while (running.get() && System.nanoTime() < deadline) {
                     boolean decline = ThreadLocalRandom.current().nextDouble(100) < declineRate;
-                    String body = decline
-                            ? "{\"service\":\"" + service + "\",\"eventType\":\"PAYMENT_DECLINED\",\"reason\":\"BANK_TIMEOUT\"}"
-                            : "{\"service\":\"" + service + "\",\"eventType\":\"PAYMENT_APPROVED\",\"reason\":\"OK\"}";
+                    String eventId = UUID.randomUUID().toString();
+                    String eventType = decline ? "PAYMENT_DECLINED" : "PAYMENT_APPROVED";
+                    String reason = decline ? "BANK_TIMEOUT" : "OK";
+                    String body = "{\"service\":\"" + service + "\",\"eventType\":\"" + eventType + "\",\"reason\":\"" + reason + "\",\"eventId\":\"" + eventId + "\"}";
                     send(client, endpoint, body, metrics, maxRetries, backoffMs);
+                    if (ThreadLocalRandom.current().nextDouble(100) < duplicateRate) {
+                        send(client, endpoint, body, metrics, maxRetries, backoffMs);
+                    }
                     if (intervalNanos > 0) {
                         next += intervalNanos;
                         long sleep = next - System.nanoTime();
@@ -165,7 +171,7 @@ public class Simulator {
     }
 
     private static void banner(String scenario, double rate, double declineRate,
-                               int threads, long durationSec, String endpoint) {
+                               int threads, long durationSec, String endpoint, double duplicateRate) {
         String bar = "=".repeat(52);
         System.out.println(bar);
         System.out.println(" Event Simulator — upstream microservice mimic");
@@ -173,6 +179,7 @@ public class Simulator {
         System.out.println(" Scenario     : " + scenario);
         System.out.printf(" Events/sec   : %.0f%n", rate);
         System.out.printf(" Decline Rate : %.0f%%%n", declineRate);
+        System.out.printf(" Duplicate Rate : %.0f%%%n", duplicateRate);
         System.out.println(" Threads      : " + threads);
         System.out.println(" Duration     : " + (durationSec > 0 ? durationSec + "s" : "until Ctrl+C"));
         System.out.println(" Target       : " + endpoint);

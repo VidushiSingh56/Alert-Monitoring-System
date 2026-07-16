@@ -25,7 +25,7 @@ public final class Db {
         cfg.setJdbcUrl(env("DB_URL", "jdbc:postgresql://localhost:5432/alerting"));
         cfg.setUsername(env("DB_USER", "alerting_user"));
         cfg.setPassword(env("DB_PASSWORD", ""));
-        cfg.setMaximumPoolSize(10);
+        cfg.setMaximumPoolSize(30);
         ds = new HikariDataSource(cfg);
         runSchema();
     }

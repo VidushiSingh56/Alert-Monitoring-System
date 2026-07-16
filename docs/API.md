@@ -1,107 +1,150 @@
 # API Reference
 
-This document summarizes the implemented REST API for the alert monitoring service. It is intentionally written as an implementation-oriented reference rather than a duplicate of the OpenAPI specification.
+This document summarizes the implemented REST API for the Alert Monitoring System. It is intentionally written as an implementation-oriented reference rather than a duplicate of the OpenAPI specification.
 
-Base URL: http://localhost:7070
+**Base URL:** `http://localhost:7070`
 
-## Common behavior
+---
 
-- The API is served by Javalin.
+# Common Behavior
+
+- The API is implemented using **Javalin**.
 - JSON is returned for successful responses and error payloads.
 - No authentication is currently enforced.
-- CORS is enabled for local development and any origin.
-- The service uses PostgreSQL as the backing store for rules, events, alerts, notifications, and counts.
+- CORS is enabled for local development.
+- PostgreSQL is the system of record for rules, events, alerts, notifications, and aggregated event counts.
+- Event ingestion is **currently synchronous**. Newly ingested events are evaluated before the HTTP request completes.
+- Event ingestion is **idempotent**. Duplicate deliveries identified by `eventId` are acknowledged successfully but skipped before rule evaluation.
 
-## System endpoints
+---
 
-| Method | Endpoint | Purpose | Request | Response | Validation | Possible errors | Related services |
-|---|---|---|---|---|---|---|---|
-| GET | `/health` | Liveness check for the service. | No body. | `{"status":"UP"}` | None. | None expected. | `App` |
-| GET | `/dashboard` | Returns summary metrics for the dashboard. | No body. | JSON object with counts such as `openAlerts`, `resolvedAlerts`, `activeRules`, and `eventsLastHour`. | None. | None expected. | `DashboardService`, `DashboardController` |
-| GET | `/internal/cache` | Exposes diagnostics for the in-memory rule cache. | No body. | JSON object with `activeRules`, `eventTypes`, `cacheReads`, `cacheWrites`, `cacheRebuilds`, and `lastRebuild`. | None. | None expected. | `RuleService`, `RuleCache`, `CacheController` |
+# System Endpoints
 
-## Rule endpoints
+| Method | Endpoint | Purpose | Request | Response | Validation | Possible Errors | Related Services |
+|----------|----------|----------|----------|----------|------------|-----------------|------------------|
+| GET | `/health` | Service liveness check | None | `{"status":"UP"}` | None | None | `App` |
+| GET | `/dashboard` | Dashboard summary metrics | None | `openAlerts`, `resolvedAlerts`, `activeRules`, `eventsLastHour` | None | None | `DashboardController`, `DashboardService` |
+| GET | `/internal/cache` | Rule cache diagnostics | None | Cache metrics | None | None | `RuleCache`, `RuleService` |
 
-| Method | Endpoint | Purpose | Request | Response | Validation | Possible errors | Related services |
-|---|---|---|---|---|---|---|---|
-| POST | `/rules` | Creates a new alert rule. | JSON body with `name`, `eventType`, `threshold`, `windowMinutes`, and `severity`. | `201 Created` with the created rule object. | All five fields are required. Missing required values return `400` with an error message. | `400` when required fields are missing. | `RuleController`, `RuleService` |
-| GET | `/rules` | Lists rules. | Optional query param `includeInactive=true` to include soft-deleted rules. | JSON array of rule objects. Active rules are returned by default. | None beyond the query flag. | None expected. | `RuleController`, `RuleService` |
-| GET | `/rules/{id}` | Retrieves a rule by id. | Path parameter `id`. | `200 OK` with the matching rule object, or `404` with an error if not found. | The path id must be a numeric value. | `404` if no rule exists for the id. | `RuleController`, `RuleService` |
-| PUT | `/rules/{id}` | Updates a rule. | Path parameter `id` and a JSON body with any of `name`, `eventType`, `threshold`, `windowMinutes`, `severity`, or `isActive`. | `200 OK` with the updated rule object. | The id must be numeric. The implementation applies partial updates: only provided fields are changed. | `404` if the rule does not exist. | `RuleController`, `RuleService` |
-| DELETE | `/rules/{id}` | Soft-deletes a rule. | Path parameter `id`. | `200 OK` with a JSON payload such as `{"ruleId": 1, "status":"DELETED"}`. | The id must be numeric. | `404` if the rule does not exist. | `RuleController`, `RuleService` |
+---
 
-### Rule object shape
+# Rule Endpoints
 
-Rules are returned as JSON objects with fields such as:
+| Method | Endpoint | Purpose | Request | Response | Validation | Possible Errors | Related Services |
+|----------|----------|----------|----------|----------|------------|-----------------|------------------|
+| POST | `/rules` | Create rule | `name`, `eventType`, `threshold`, `windowMinutes`, `severity` | `201 Created` + Rule | All required | `400` | `RuleController`, `RuleService` |
+| GET | `/rules` | List rules | Optional `includeInactive=true` | Rule list | None | None | `RuleController`, `RuleService` |
+| GET | `/rules/{id}` | Get rule | Path parameter | Rule | Numeric ID | `404` | `RuleController`, `RuleService` |
+| PUT | `/rules/{id}` | Partial update | Any subset of fields | Updated rule | Numeric ID | `404` | `RuleController`, `RuleService` |
+| DELETE | `/rules/{id}` | Soft delete | Path parameter | Deleted status | Numeric ID | `404` | `RuleController`, `RuleService` |
 
-- `id`
-- `name`
-- `eventType`
-- `threshold`
-- `windowMinutes`
-- `severity`
-- `isActive`
-- `createdAt`
+## Rule Object
 
-## Event endpoints
+```text
+id
+name
+eventType
+threshold
+windowMinutes
+severity
+isActive
+createdAt
+```
 
-| Method | Endpoint | Purpose | Request | Response | Validation | Possible errors | Related services |
-|---|---|---|---|---|---|---|---|
-| POST | `/events` | Ingests a new event and triggers synchronous evaluation. | JSON body with optional `service`, `eventType`, and `reason`. `eventType` is required. | `201 Created` with the created event object. | `eventType` must be present and non-blank. | `400` if `eventType` is missing or blank. | `EventController`, `EventService`, `RuleEngine` |
-| GET | `/events` | Lists recent events. | Optional query params `eventType` and `limit`. | JSON array of event objects. | `limit` is parsed as an integer and defaults to `100` if omitted. | None expected beyond invalid numeric input. | `EventController`, `EventService` |
+---
 
-### Event object shape
+# Event Endpoints
 
-Events are returned as JSON objects with fields such as:
+| Method | Endpoint | Purpose | Request | Response | Validation | Possible Errors | Related Services |
+|----------|----------|----------|----------|----------|------------|-----------------|------------------|
+| POST | `/events` | Ingest a business event. New events are persisted and synchronously evaluated. Duplicate deliveries (same `eventId`) are acknowledged but skipped. | `service` (optional), `eventType` (required), `reason` (optional), `eventId` (optional UUID) | `201 Created` for new events, `200 OK` for duplicate deliveries | `eventType` required | `400` | `EventController`, `EventService`, `RuleEngine` |
+| GET | `/events` | List recent events | Optional `eventType`, `limit` | Event list | `limit` integer | None | `EventController`, `EventService` |
 
-- `id`
-- `service`
-- `eventType`
-- `reason`
-- `eventStatus`
-- `createdAt`
+## Event Object
 
-## Alert endpoints
+```text
+id
+eventId
+service
+eventType
+reason
+eventStatus
+createdAt
+```
 
-| Method | Endpoint | Purpose | Request | Response | Validation | Possible errors | Related services |
-|---|---|---|---|---|---|---|---|
-| GET | `/alerts` | Lists alerts with optional filtering. | Optional query params `status` and `severity`. | JSON array of alert objects. | None beyond the query values. | None expected. | `AlertController`, `AlertService` |
-| GET | `/alerts/{id}` | Retrieves a single alert by id. | Path parameter `id`. | `200 OK` with the alert object, or `404` if not found. | The path id must be numeric. | `404` if no alert exists. | `AlertController`, `AlertService` |
-| PATCH | `/alerts/{id}/acknowledge` | Moves an alert from `OPEN` to `ACK`. | Path parameter `id`. | `200 OK` with the updated alert object. | The path id must be numeric. | `404` if the alert does not exist. | `AlertController`, `AlertService` |
-| PATCH | `/alerts/{id}/resolve` | Moves an alert from `OPEN` or `ACK` to `RESOLVED`. | Path parameter `id`. | `200 OK` with the updated alert object. | The path id must be numeric. | `404` if the alert does not exist. | `AlertController`, `AlertService` |
+## Event Ingestion Behavior
 
-### Alert object shape
+Each logical business event is identified by a UUID (`eventId`).
 
-Alerts are returned as JSON objects with fields such as:
+When an event is received:
 
-- `id`
-- `ruleId`
-- `severity`
-- `status`
-- `message`
-- `createdAt`
-- `acknowledgedAt`
-- `resolvedAt`
+- If the event is new:
+  - Persist the event.
+  - Update the minute-level aggregation bucket.
+  - Trigger synchronous rule evaluation.
+  - Generate alerts and notifications if thresholds are exceeded.
+- If the event is a duplicate:
+  - Return the existing event.
+  - Skip persistence.
+  - Skip bucket updates.
+  - Skip rule evaluation.
+  - Skip alert generation.
+  - Skip notification generation.
 
-## Notification endpoints
+This guarantees **exactly-once processing semantics** for logical business events despite duplicate deliveries.
 
-| Method | Endpoint | Purpose | Request | Response | Validation | Possible errors | Related services |
-|---|---|---|---|---|---|---|---|
-| GET | `/notifications` | Lists recent notifications. | Optional query param `limit`. | JSON array of notification objects. | `limit` is parsed as an integer and defaults to `100` if omitted. | None expected beyond invalid numeric input. | `NotificationController`, `NotificationService` |
+---
 
-### Notification object shape
+# Alert Endpoints
 
-Notifications are returned as JSON objects with fields such as:
+| Method | Endpoint | Purpose | Request | Response | Validation | Possible Errors | Related Services |
+|----------|----------|----------|----------|----------|------------|-----------------|------------------|
+| GET | `/alerts` | List alerts | Optional `status`, `severity` | Alert list | None | None | `AlertController`, `AlertService` |
+| GET | `/alerts/{id}` | Get alert | Path parameter | Alert | Numeric ID | `404` | `AlertController`, `AlertService` |
+| PATCH | `/alerts/{id}/acknowledge` | Acknowledge alert | Path parameter | Updated alert | Numeric ID | `404` | `AlertController`, `AlertService` |
+| PATCH | `/alerts/{id}/resolve` | Resolve alert | Path parameter | Updated alert | Numeric ID | `404` | `AlertController`, `AlertService` |
 
-- `id`
-- `alertId`
-- `message`
-- `createdAt`
+## Alert Object
 
-## Notes on behavior
+```text
+id
+ruleId
+severity
+status
+message
+createdAt
+acknowledgedAt
+resolvedAt
+```
 
-- Event ingestion triggers rule evaluation immediately in the same request flow. There is no queue or background worker in the current implementation.
-- When a threshold is crossed, the system creates an alert and persists a notification record.
-- Alerts are de-duplicated so that only one `OPEN` alert can exist per rule at a time.
-- Rule updates are partial and only change fields that are supplied in the request body.
-- Rule deletion is soft deletion; rules are marked inactive rather than removed from the database.
+---
+
+# Notification Endpoints
+
+| Method | Endpoint | Purpose | Request | Response | Validation | Possible Errors | Related Services |
+|----------|----------|----------|----------|----------|------------|-----------------|------------------|
+| GET | `/notifications` | List notifications | Optional `limit` | Notification list | `limit` integer | None | `NotificationController`, `NotificationService` |
+
+## Notification Object
+
+```text
+id
+alertId
+message
+createdAt
+```
+
+---
+
+# Behavioral Notes
+
+- Rule evaluation currently executes **synchronously** within the `POST /events` request.
+- Rule lookup uses the in-memory **Rule Cache**, eliminating database reads from the evaluation hot path.
+- Threshold evaluation uses **Hybrid Event Counting**:
+  - Minute-level aggregated buckets (`event_counts`) for complete minutes.
+  - Exact `COUNT(*)` for the active boundary minute after alert resolution.
+- Event ingestion is **idempotent** using `eventId` and PostgreSQL's unique constraint.
+- Only one **OPEN** alert may exist per rule (database-enforced alert idempotency).
+- Rule updates are partial; only supplied fields are modified.
+- Rule deletion is implemented as **soft deletion** (`is_active = false`).
+- Notifications are persisted to PostgreSQL and currently logged to the console; external delivery channels are planned for a future milestone.

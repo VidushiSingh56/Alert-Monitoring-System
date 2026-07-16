@@ -14,6 +14,7 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 /** Data access for ingested events. */
 public class EventService {
@@ -45,10 +46,33 @@ public class EventService {
         }
     }
 
-    public Event ingest(String service, String eventType, String reason) {
+    /**
+     * Result of an idempotent ingestion attempt.
+     *
+     * @param event       the inserted or already-existing event
+     * @param isDuplicate {@code true} if the event was already present (no new row created)
+     */
+    public record IngestResult(Event event, boolean isDuplicate) {}
+
+    /**
+     * Idempotent event ingestion. Inserts the event with POSTGRESQL
+     * ON CONFLICT (event_id) DO NOTHING RETURNING *:
+     *
+     * <ul>
+     *   <li>Returns a row --&gt; new event was inserted (normal path).
+     *       Bucket tally is bumped inside the same transaction.</li>
+     *   <li>Returns no rows --&gt; event_id already exists (duplicate).
+     *       The existing event is fetched and returned; no state changes.</li>
+     * </ul>
+     *
+     * <p>There is no check-then-insert race because the UNIQUE constraint on
+     * event_id is the source of truth -- the database decides atomically.
+     */
+    public IngestResult ingest(String service, String eventType, String reason, UUID eventId) {
         String insertEvent = """
-                INSERT INTO events (service, event_type, reason, event_status)
-                VALUES (?, ?, ?, 'INGESTED')
+                INSERT INTO events (service, event_type, reason, event_status, event_id)
+                VALUES (?, ?, ?, 'INGESTED', COALESCE(CAST(? AS uuid), gen_random_uuid()))
+                ON CONFLICT (event_id) DO NOTHING
                 RETURNING *
                 """;
         // Bump the current minute's tally. One row per (event_type, minute); the very
@@ -65,27 +89,53 @@ public class EventService {
             // Event row and its bucket tally must move together: commit both or neither,
             // otherwise the cached counts drift from the raw events (missed/false alerts).
             c.setAutoCommit(false);
-            Event event;
+
             try (PreparedStatement ps = c.prepareStatement(insertEvent)) {
                 ps.setString(1, service);
                 ps.setString(2, eventType);
                 ps.setString(3, reason);
+                ps.setObject(4, eventId);
                 try (ResultSet rs = ps.executeQuery()) {
-                    rs.next();
-                    event = map(rs);
+                    if (rs.next()) {
+                        // New event inserted — proceed with the tally bump and commit.
+                        Event event = map(rs);
+                        try (PreparedStatement bump = c.prepareStatement(bumpBucket)) {
+                            bump.setString(1, eventType);
+                            bump.executeUpdate();
+                        }
+                        c.commit();
+                        return new IngestResult(event, false);
+                    }
                 }
             }
-            try (PreparedStatement ps = c.prepareStatement(bumpBucket)) {
-                ps.setString(1, eventType);
-                ps.executeUpdate();
+
+            // ON CONFLICT DO NOTHING returned no rows — event_id already exists.
+            // Roll back the no-op transaction and return the persisted event.
+            c.rollback();
+            Event existing = findByEventId(eventId);
+            if (existing == null) {
+                throw new RuntimeException(
+                        "Inconsistent state: event_id " + eventId + " not found after conflict");
             }
-            c.commit();
-            return event;
+            return new IngestResult(existing, true);
         } catch (SQLException e) {
             rollbackQuietly(c);
             throw new RuntimeException(e);
         } finally {
             closeQuietly(c);
+        }
+    }
+
+    /** Retrieves a single event by its UUID, or null if not found. */
+    public Event findByEventId(UUID eventId) {
+        String sql = "SELECT * FROM events WHERE event_id = ?";
+        try (Connection c = Db.conn(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setObject(1, eventId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? map(rs) : null;
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
         }
     }
 
@@ -315,8 +365,10 @@ public class EventService {
 
     private static Event map(ResultSet rs) throws SQLException {
         OffsetDateTime createdAt = rs.getObject("created_at", OffsetDateTime.class);
+        UUID eventId = rs.getObject("event_id", UUID.class);
         return new Event(
                 rs.getLong("id"),
+                eventId,
                 rs.getString("service"),
                 rs.getString("event_type"),
                 rs.getString("reason"),

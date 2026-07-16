@@ -1,42 +1,82 @@
 # Alert Monitoring
 
-A mini alerting system (a small "Datadog-style" service). It ingests events,
-evaluates rules, and opens alerts when an event type **exceeds** a rule's
-threshold within a time window. Alerts have a lifecycle (open → acknowledge →
-resolve) and each opened alert produces a notification.
+A mini **Datadog-style Alert Monitoring System** built with **Java, Javalin, PostgreSQL, and React**.
 
-- **Backend** — Java + [Javalin](https://javalin.io/) REST API, PostgreSQL storage. Runs on **http://localhost:7070**
-- **Frontend** — React + Vite dashboard. Runs on **http://localhost:5173**
+The system ingests business events, evaluates configurable alerting rules, opens alerts when thresholds are exceeded within sliding time windows, and manages the complete alert lifecycle (**OPEN → ACKNOWLEDGED → RESOLVED**).
 
----
+The current implementation includes:
 
-## Prerequisites
+- Rule cache with lock-free hot-path lookups
+- Hybrid event counting using minute-level aggregation
+- Database-enforced event idempotency
+- Duplicate delivery handling
+- Alert lifecycle management
+- Standalone Java load simulator
+- Interactive Swagger API documentation
 
-| Tool | Version used | Notes |
-|------|--------------|-------|
-| JDK | 17+ | Backend targets Java 17 bytecode. |
-| Gradle | via `./gradlew` | The wrapper is committed — no separate install needed. |
-| Node + npm | Node 20+/24 | For the frontend. |
-| PostgreSQL | 14+ | Running locally on port 5432. |
+- **Backend** — Java + Javalin REST API, PostgreSQL storage (**http://localhost:7070**)
+- **Frontend** — React + Vite dashboard (**http://localhost:5173**)
 
 ---
 
-## One-time setup
+# Features
 
-### 1. Create the database role and database
+## Backend
 
-The backend connects as role `alerting_user` to a database named `alerting`.
-Create them once (local Postgres uses trust auth, so no password is needed):
+- Event ingestion API
+- Rule CRUD operations
+- Sliding-window alert evaluation
+- Rule cache using immutable snapshots
+- Hybrid event counting
+- Event idempotency using UUID-based event identifiers
+- Alert lifecycle management
+- Notification persistence
+- Dashboard metrics
+- Swagger/OpenAPI documentation
+
+## Frontend
+
+- Dashboard
+- Rules management
+- Event simulator
+- Alerts
+- Notifications
+- Live toast notifications
+
+## Performance
+
+- Standalone Java load simulator
+- Duplicate delivery simulation
+- Retry with exponential backoff
+- Throughput and latency reporting (p50 / p95 / p99)
+
+---
+
+# Prerequisites
+
+| Tool | Version | Notes |
+|------|---------|-------|
+| JDK | 17+ | Backend targets Java 17 bytecode |
+| Gradle | Wrapper (`./gradlew`) | No installation required |
+| Node + npm | Node 20+ | Frontend |
+| PostgreSQL | 14+ | Local instance on port 5432 |
+
+---
+
+# One-Time Setup
+
+## 1. Create PostgreSQL Role & Database
 
 ```bash
 psql -d postgres -c "CREATE ROLE alerting_user LOGIN;"
 psql -d postgres -c "CREATE DATABASE alerting OWNER alerting_user;"
 ```
 
-The schema (tables, indexes) is created **automatically** on backend startup —
-nothing else to run.
+The database schema is created automatically when the backend starts.
 
-### 2. Install frontend dependencies
+---
+
+## 2. Install Frontend Dependencies
 
 ```bash
 cd frontend
@@ -45,176 +85,277 @@ npm install
 
 ---
 
-## Running the application
+# Running the Application
 
-The backend and frontend are **two separate servers**. Start each in its own
-terminal.
-
-### Terminal 1 — backend (port 7070)
+## Backend
 
 ```bash
-cd alertMonitoring
 ./gradlew run
 ```
 
-Wait for Javalin to log that it has started. The API is now at
-`http://localhost:7070` (and Swagger UI at `http://localhost:7070/swagger`).
+Runs on:
 
-### Terminal 2 — frontend (port 5173)
+```
+http://localhost:7070
+```
+
+Swagger UI:
+
+```
+http://localhost:7070/swagger
+```
+
+---
+
+## Frontend
 
 ```bash
-cd alertMonitoring/frontend
+cd frontend
 npm run dev
 ```
 
-Then open **http://localhost:5173** in your browser.
+Runs on:
+
+```
+http://localhost:5173
+```
 
 ---
 
-## Stopping the servers
+## Load Simulator
 
-Press **Ctrl+C** in each terminal. If a server was started in the background,
-stop it by its port instead:
+Example:
 
 ```bash
-lsof -tiTCP:7070,5173 -sTCP:LISTEN | xargs kill
+./gradlew :simulator:run --args="--rate 2000 --threads 40 --declineRate 8 --duration 60"
+```
+
+Example with duplicate delivery:
+
+```bash
+./gradlew :simulator:run --args="--rate 8000 --threads 100 --declineRate 8 --duplicateRate 20 --duration 60"
 ```
 
 ---
 
-## Configuration
+# Configuration
 
-The backend reads these environment variables (defaults shown):
+Backend environment variables:
 
-| Variable | Default | Purpose |
-|----------|---------|---------|
-| `DB_URL` | `jdbc:postgresql://localhost:5432/alerting` | JDBC connection URL |
-| `DB_USER` | `alerting_user` | Database role |
-| `DB_PASSWORD` | *(empty)* | Database password |
+| Variable | Default |
+|----------|---------|
+| DB_URL | jdbc:postgresql://localhost:5432/alerting |
+| DB_USER | alerting_user |
+| DB_PASSWORD | *(empty)* |
 
-The frontend reads `VITE_API_BASE` (default `http://localhost:7070`) for the
-backend URL.
+Frontend:
+
+| Variable | Default |
+|----------|---------|
+| VITE_API_BASE | http://localhost:7070 |
 
 ---
 
-## API overview
+# API Overview
 
-| Method | Path | Purpose |
-|--------|------|---------|
-| GET | `/health` | Liveness check |
-| POST | `/rules` | Create a rule |
-| GET | `/rules` | List active rules (`?includeInactive=true` for all) |
-| GET | `/rules/{id}` | Get one rule |
-| PUT | `/rules/{id}` | Update a rule (partial) |
-| DELETE | `/rules/{id}` | Soft-delete (sets `is_active=false`) |
-| POST | `/events` | Ingest an event → triggers evaluation |
-| GET | `/events` | List events (`?eventType=`, `?limit=`) |
-| GET | `/alerts` | List alerts (`?status=`, `?severity=`) |
-| GET | `/alerts/{id}` | Get one alert |
-| PATCH | `/alerts/{id}/acknowledge` | OPEN → ACK |
-| PATCH | `/alerts/{id}/resolve` | → RESOLVED |
+| Method | Endpoint | Purpose |
+|---------|----------|---------|
+| GET | `/health` | Health check |
+| POST | `/rules` | Create rule |
+| GET | `/rules` | List rules |
+| GET | `/rules/{id}` | Get rule |
+| PUT | `/rules/{id}` | Update rule |
+| DELETE | `/rules/{id}` | Soft delete rule |
+| POST | `/events` | Ingest an event (idempotent) |
+| GET | `/events` | List events |
+| GET | `/alerts` | List alerts |
+| GET | `/alerts/{id}` | Get alert |
+| PATCH | `/alerts/{id}/acknowledge` | Acknowledge alert |
+| PATCH | `/alerts/{id}/resolve` | Resolve alert |
 | GET | `/notifications` | List notifications |
-| GET | `/dashboard` | Summary metrics |
-| GET | `/internal/cache` | Rule cache metrics (internal/diagnostic) |
+| GET | `/dashboard` | Dashboard metrics |
+| GET | `/internal/cache` | Rule cache diagnostics |
 
-Interactive docs: **http://localhost:7070/swagger**
-
----
-
-## How alerting works
-
-- A **rule** matches an `eventType` and fires when the event count **exceeds**
-  the `threshold` within `windowMinutes` (e.g. threshold 3 → fires at 4+ events).
-- Only **one OPEN alert per rule** exists at a time (no duplicates).
-- Events are "spent" once they trigger an alert: **resolving an alert fully
-  resets the counter** for that rule, so only events occurring *after* the
-  resolution count toward the next alert.
-- Each opened alert creates a **notification**; the dashboard's snackbar pops
-  when a new one arrives.
-
----
-
-## Rule cache architecture
-
-Active rules are held in memory and indexed by event type, so the evaluation hot
-path never touches the database. The index is an **immutable snapshot** published
-through a `volatile` reference, making reads lock-free; rule changes serialize on a
-single write lock, rebuild the index, and atomically swap in the new snapshot.
-
-```mermaid
-flowchart TD
-    A["POST /events"] --> B[RuleEngine]
-    B --> C["RuleCache.getActiveByEventType()"]
-    C -->|lock-free read| D["Immutable Snapshot<br/>(volatile Map)"]
-    E["RuleService create / update / delete"] -->|write-through under writeLock| F["rebuildIndex()"]
-    F -->|atomic publish| D
-```
+Interactive documentation:
 
 ```
-                   POST /events
-                        │
-                        ▼
-                  RuleEngine
-                        │
-                        ▼
-          RuleCache.getActiveByEventType()
-                        │
-                        ▼
-      Immutable Snapshot (volatile Map)        ◀── lock-free reads
-                        ▲
-                        │
-      RuleService create/update/delete         ──▶ write-through (under writeLock)
-                        │
-                        ▼
-                  rebuildIndex()
+http://localhost:7070/swagger
 ```
 
-- **Startup:** `RuleService.loadCache()` loads all active rules from the DB.
-- **Reads:** every event reads the `volatile` snapshot — no locks, no DB query.
-- **Writes:** create/update/delete update the DB (source of truth) then the cache,
-  serialized on `writeLock`, and rebuild + publish a fresh immutable snapshot.
-- **Metrics:** `GET /internal/cache` exposes `activeRules`, `eventTypes`, `reads`,
-  `writes`, `rebuilds`, and `lastRebuild`.
+---
+
+# Event Processing Pipeline
+
+Every logical business event carries a unique **eventId (UUID)**.
+
+```
+Client
+    │
+POST /events
+    │
+    ▼
+EventService
+    │
+    ▼
+Duplicate?
+ ┌──────┴──────┐
+ │             │
+Yes           No
+ │             │
+Return     Persist Event
+             │
+             ▼
+     Update event_counts
+             │
+             ▼
+      Rule Cache Lookup
+             │
+             ▼
+ Hybrid Event Counting
+             │
+             ▼
+      Alert Generation
+             │
+             ▼
+ Notification Creation
+```
+
+Only newly ingested events participate in rule evaluation.
+
+Duplicate deliveries are acknowledged but ignored.
 
 ---
 
-## Frontend pages
+# Rule Evaluation
 
-| Page | What it does |
-|------|--------------|
-| **Dashboard** | Metric cards (open/resolved alerts, active rules, events last hour) |
-| **Rules** | Create, list, and disable rules |
-| **Event Simulator** | Send test events and view recent ones |
-| **Alerts** | Filter, acknowledge, and resolve alerts |
-| **Notifications** | Live feed of generated notifications |
+The evaluation engine combines three optimizations.
+
+## Rule Cache
+
+Active rules are cached in memory and indexed by event type.
+
+Reads are lock-free using immutable snapshots published through a `volatile` reference.
+
+Updates rebuild the cache atomically after database writes.
 
 ---
 
-## Project structure
+## Hybrid Event Counting
+
+Threshold evaluation combines:
+
+- minute-level aggregated buckets (`event_counts`)
+- exact `COUNT(*)` over the active boundary minute
+
+This preserves correctness after alert resolution while avoiding expensive full-window scans.
+
+---
+
+## Alert Idempotency
+
+Only one OPEN alert may exist per rule.
+
+A partial unique database index guarantees duplicate OPEN alerts cannot be created.
+
+---
+
+# Event Idempotency
+
+Every logical business event carries a client-generated UUID (`eventId`).
+
+PostgreSQL enforces uniqueness using:
+
+```text
+events.event_id UNIQUE
+```
+
+Persistence uses:
+
+```sql
+INSERT ... ON CONFLICT DO NOTHING
+```
+
+Duplicate deliveries:
+
+- are acknowledged successfully
+- are not persisted
+- do not update minute buckets
+- do not trigger rule evaluation
+- do not generate duplicate alerts
+- do not generate duplicate notifications
+
+This provides exactly-once processing semantics for logical business events.
+
+---
+
+# Frontend
+
+| Page | Description |
+|------|-------------|
+| Dashboard | Metrics overview |
+| Rules | Rule management |
+| Event Simulator | Send test events |
+| Alerts | Alert lifecycle management |
+| Notifications | Notification feed |
+
+---
+
+# Project Structure
 
 ```
 alertMonitoring/
-├── build.gradle, settings.gradle, gradlew       # backend build
-├── src/main/java/com/alerting/                   # backend source
-│   ├── App.java                                  # Javalin bootstrap + routes
-│   ├── config/Db.java                            # connection pool + schema bootstrap
-│   ├── model/                                    # Rule, Event, Alert, Notification
-│   ├── rule/  event/  alert/                      # controllers + services
-│   ├── evaluation/RuleEngine.java                # rule evaluation
-│   ├── notification/  dashboard/                  # notifications + metrics
-│   └── resources/schema.sql                      # DB schema (auto-applied)
-└── frontend/                                     # React + Vite app
-    └── src/{api.js, App.jsx, pages/, Toast.jsx}
+│
+├── src/
+│   ├── App.java
+│   ├── config/
+│   ├── evaluation/
+│   ├── rule/
+│   ├── event/
+│   ├── alert/
+│   ├── notification/
+│   ├── dashboard/
+│   └── resources/schema.sql
+│
+├── simulator/
+│   ├── Simulator.java
+│   └── Metrics.java
+│
+├── frontend/
+│   ├── src/
+│   └── package.json
+│
+├── docs/
+│
+├── build.gradle
+├── settings.gradle
+└── gradlew
 ```
 
-## Additional documentation
+---
 
-For architecture context, current status, roadmap, API reference, and ongoing implementation notes, see:
+# Current Architecture
 
-- [docs/ARCHITECTURE.md](ARCHITECTURE.md)
-- [docs/PROJECT_STATUS.md](PROJECT_STATUS.md)
-- [docs/ROADMAP.md](ROADMAP.md)
-- [docs/DECISIONS.md](DECISIONS.md)
-- [docs/API.md](API.md)
-- [docs/LOAD_TEST_RESULTS.md](LOAD_TEST_RESULTS.md)
-- [docs/CURRENT_TASK.md](CURRENT_TASK.md)
+Current implementation characteristics:
+
+- Synchronous event ingestion
+- Rule cache
+- Hybrid event counting
+- Database-enforced idempotency
+- PostgreSQL persistence
+- Single backend instance
+
+The next architectural milestone introduces asynchronous event ingestion using a durable message queue (Kafka or equivalent) to decouple request handling from rule evaluation.
+
+---
+
+# Additional Documentation
+
+For detailed documentation, see:
+
+- [Architecture](docs/ARCHITECTURE.md)
+- [Architectural Decisions](docs/DECISIONS.md)
+- [Project Status](docs/PROJECT_STATUS.md)
+- [Roadmap](docs/ROADMAP.md)
+- [API Reference](docs/API.md)
+- [Load Test Results](docs/LOAD_TEST_RESULTS.md)
+- [Current Task](docs/CURRENT_TASK.md)
