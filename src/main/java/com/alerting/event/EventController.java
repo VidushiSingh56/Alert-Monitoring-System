@@ -1,6 +1,5 @@
 package com.alerting.event;
 
-import com.alerting.evaluation.RuleEngine;
 import com.alerting.model.Event;
 import io.javalin.Javalin;
 import io.javalin.http.Context;
@@ -8,15 +7,19 @@ import io.javalin.http.Context;
 import java.util.Map;
 import java.util.UUID;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 /** HTTP routes for event ingestion. */
 public class EventController {
 
-    private final EventService events;
-    private final RuleEngine engine;
+    private static final Logger log = LoggerFactory.getLogger(EventController.class);
 
-    public EventController(EventService events, RuleEngine engine) {
+    private final EventService events;
+    private final EventPublisher eventPublisher;
+
+    public EventController(EventService events, EventPublisher eventPublisher) {
         this.events = events;
-        this.engine = engine;
+        this.eventPublisher = eventPublisher;
     }
 
     public void register(Javalin app) {
@@ -41,11 +44,14 @@ public class EventController {
             return;
         }
         EventService.IngestResult result = events.ingest(r.service(), r.eventType(), r.reason(), r.eventId());
-        // Only evaluate rules for genuinely new events — duplicates must not
-        // trigger evaluation, alerts, or notifications a second time.
         if (!result.isDuplicate()) {
-            engine.evaluate(result.event().eventType());
+
+            eventPublisher.publish(result.event());
         }
+        // else
+        // {
+        //     System.out.println("Ignoring duplicate event: {}" + result.event().eventId());
+        // }
         ctx.status(result.isDuplicate() ? 200 : 201).json(result.event());
     }
 }

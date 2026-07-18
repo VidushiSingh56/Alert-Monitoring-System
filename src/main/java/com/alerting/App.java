@@ -6,8 +6,10 @@ import com.alerting.config.Db;
 import com.alerting.dashboard.DashboardController;
 import com.alerting.dashboard.DashboardService;
 import com.alerting.evaluation.RuleEngine;
+import com.alerting.event.EventConsumer;
 import com.alerting.event.EventController;
 import com.alerting.event.EventService;
+import com.alerting.event.InMemoryEventPublisher;
 import com.alerting.notification.NotificationController;
 import com.alerting.notification.NotificationService;
 import com.alerting.rule.CacheController;
@@ -44,7 +46,11 @@ public class App {
 
         RuleController ruleController = new RuleController(ruleService);
         CacheController cacheController = new CacheController(ruleService);
-        EventController eventController = new EventController(eventService, ruleEngine);
+        InMemoryEventPublisher eventPublisher = new InMemoryEventPublisher();
+        EventConsumer eventConsumer = new EventConsumer(ruleEngine, eventPublisher);
+        eventConsumer.start();
+
+        EventController eventController = new EventController(eventService, eventPublisher);
         AlertController alertController = new AlertController(alertService);
         NotificationController notificationController = new NotificationController(notificationService);
         DashboardController dashboardController = new DashboardController(dashboardService);
@@ -72,6 +78,8 @@ public class App {
         alertController.register(app);
         notificationController.register(app);
         dashboardController.register(app);
+
+        Runtime.getRuntime().addShutdownHook(new Thread(eventConsumer::shutdown));
 
         app.start(7070);
     }
