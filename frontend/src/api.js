@@ -31,6 +31,9 @@ function qs(params) {
 }
 
 export const api = {
+  // health
+  health: () => req('/health'),
+
   // dashboard
   dashboard: () => req('/dashboard'),
 
