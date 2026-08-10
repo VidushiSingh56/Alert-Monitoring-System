@@ -6,6 +6,16 @@ import { formatDate } from './format';
 const POLL_MS = 5000;
 const MAX_DRAWER_ITEMS = 10;
 
+function aggregateDelivery(notifications) {
+  const counts = { SENT: 0, FAILED: 0, PENDING: 0 };
+  notifications.forEach((n) => {
+    (n.deliveries || []).forEach((d) => {
+      if (counts[d.status] !== undefined) counts[d.status] += 1;
+    });
+  });
+  return counts;
+}
+
 export default function NotificationBell() {
   const [open, setOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
@@ -83,6 +93,18 @@ export default function NotificationBell() {
                 </li>
               ))}
             </ul>
+          )}
+          {notifications.length > 0 && (
+            <div className="bell-drawer-meta bell-drawer-status">
+              {(() => {
+                const c = aggregateDelivery(notifications);
+                const parts = [];
+                if (c.SENT > 0) parts.push(`${c.SENT} delivered`);
+                if (c.FAILED > 0) parts.push(`${c.FAILED} failed`);
+                if (c.PENDING > 0) parts.push(`${c.PENDING} pending`);
+                return parts.length ? parts.join(' · ') : 'no deliveries yet';
+              })()}
+            </div>
           )}
           <Link
             to="/notifications"

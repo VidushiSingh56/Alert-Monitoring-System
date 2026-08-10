@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback } from 'react';
 import { api } from '../api';
-import { formatDate } from '../format';
+import { formatDate, deliveryStatusClass, deliveryBadgeText, deliveryError } from '../format';
 
 export default function Notifications() {
   const [items, setItems] = useState([]);
@@ -33,6 +33,22 @@ export default function Notifications() {
               <div className="feed-body">
                 <div className="feed-msg">{n.message}</div>
                 <div className="feed-meta muted">alert #{n.alertId} · {formatDate(n.createdAt)}</div>
+                {n.deliveries && n.deliveries.length > 0 && (
+                  <div className="dlv-badges">
+                    {n.deliveries.map((d) => {
+                      const err = deliveryError(d);
+                      return (
+                        <span
+                          key={d.id}
+                          className={deliveryStatusClass(d.status)}
+                          title={err || `attempts: ${d.attemptCount || 0}`}
+                        >
+                          {deliveryBadgeText(d)}
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </li>
           ))}

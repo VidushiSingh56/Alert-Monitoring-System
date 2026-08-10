@@ -65,3 +65,24 @@ CREATE TABLE IF NOT EXISTS notifications (
 );
 
 CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications (created_at DESC);
+
+-- Delivery attempts per (notification, channel). One row accumulates retries:
+-- status is PENDING while queued/in-flight, SENT on success, FAILED after the
+-- retry budget is exhausted. PENDING rows older than a threshold are re-driven
+-- on startup for crash recovery.
+CREATE TABLE IF NOT EXISTS notification_deliveries (
+    id              BIGSERIAL PRIMARY KEY,
+    notification_id BIGINT      NOT NULL REFERENCES notifications (id) ON DELETE CASCADE,
+    channel         TEXT        NOT NULL,
+    status          TEXT        NOT NULL DEFAULT 'PENDING',   -- PENDING | SENT | FAILED
+    attempt_count   INT         NOT NULL DEFAULT 0,
+    last_error      TEXT,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    delivered_at    TIMESTAMPTZ
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_notification_delivery_channel
+    ON notification_deliveries (notification_id, channel);
+CREATE INDEX IF NOT EXISTS idx_notification_deliveries_status
+    ON notification_deliveries (status);

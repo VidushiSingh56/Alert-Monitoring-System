@@ -1,8 +1,10 @@
 # Alert Monitoring — Project Status
 
-_Last updated: 2026-07-16_
+_Last updated: 2026-07-18_
 
-A mini "Datadog-style" alerting system that ingests business events, evaluates configurable rules, opens alerts when an event type exceeds a threshold within a time window, and tracks the alert lifecycle. Includes a React dashboard and a standalone Java load simulator.
+A mini "Datadog-style" alerting system that ingests business events, evaluates configurable rules, opens alerts when an event type exceeds a threshold within a time window, and tracks the alert lifecycle.
+
+The system now uses an asynchronous producer-consumer architecture, separating event ingestion from rule evaluation while preserving database-backed durability and exactly-once event processing.
 
 ---
 
@@ -10,52 +12,94 @@ A mini "Datadog-style" alerting system that ingests business events, evaluates c
 
 ### Backend (Java + Javalin + PostgreSQL) — `:7070`
 
-- **Event ingestion** — `POST /events`; rule evaluation currently runs **synchronously** during ingestion.
+- **Asynchronous event ingestion** — `POST /events` persists events, updates aggregation buckets, publishes events to an in-memory queue, and returns immediately. Rule evaluation executes in a background consumer.
+- **Producer-consumer architecture** — introduced `EventPublisher`, `InMemoryEventPublisher`, and `EventConsumer` to decouple ingestion from downstream processing.
 - **Event identity** — every logical business event carries a client-generated `eventId` (UUID), propagated end-to-end through the simulator, API, persistence layer, and database.
-- **Idempotent event ingestion** — duplicate deliveries (same `eventId`) are detected using PostgreSQL's atomic `INSERT ... ON CONFLICT DO NOTHING` and acknowledged without re-persisting the event or re-running rule evaluation, preventing duplicate alerts, notifications, and event counts.
+- **Idempotent event ingestion** — duplicate deliveries are detected using PostgreSQL's atomic `INSERT ... ON CONFLICT DO NOTHING`. Duplicate events are acknowledged but are not persisted, published to the queue, or processed further.
 - **Rules CRUD** — create / list / get / update / soft-delete (`is_active` flag).
-- **Rule engine** — windowed count; alert fires when count **> threshold** within `windowMinutes`.
+- **Rule engine** — evaluates configurable sliding-window thresholds asynchronously.
 - **Alert lifecycle** — OPEN → ACKNOWLEDGED → RESOLVED (`/alerts/{id}/acknowledge`, `/resolve`).
 - **Alert idempotency** — only one OPEN alert can exist per rule (partial unique index).
-- **Resolve-boundary counting** — resolving an alert resets the counting boundary; only events after the alert lifecycle timestamp contribute to the next alert.
+- **Resolve-boundary counting** — resolving an alert resets the counting boundary; only events after the resolution timestamp contribute to future alerts.
 - **Notifications** — persisted per opened alert (`GET /notifications`); delivery currently logged to the console.
 - **Dashboard metrics** — `GET /dashboard` (open/resolved alerts, active rules, events last hour).
 - **Rule cache** — active rules cached in memory and indexed by event type.
-- **Hot-path counting** — maintains per-minute `event_counts` buckets during ingestion to reduce rule evaluation cost.
-- **Cache diagnostics** — `GET /internal/cache` exposes cache read/write/rebuild metrics.
+- **Hot-path aggregation** — maintains minute-level `event_counts` buckets during ingestion.
+- **Cache diagnostics** — `GET /internal/cache` exposes cache metrics.
 - **Swagger UI** — `/swagger`; hand-maintained OpenAPI specification.
 - Schema auto-applied on startup; environment-driven configuration (`DB_URL`, `DB_USER`, `DB_PASSWORD`); CORS enabled.
 - HikariCP connection pool configured with **30** database connections after load-testing and tuning.
 
 ---
 
-### Rule evaluation
+### Rule Evaluation
 
 Hybrid event counting strategy:
 
 - Uses pre-aggregated `event_counts` for complete minute buckets.
-- Uses an exact `COUNT(*)` only for the active partial minute immediately after the alert resolution boundary.
-- Eliminates expensive full-window scans while preserving sub-minute correctness around resolve boundaries.
+- Uses an exact `COUNT(*)` for the active partial minute after the alert resolution boundary.
+- Executes asynchronously in a dedicated background consumer.
+- Eliminates expensive full-window scans while preserving correctness around resolve boundaries.
+
+---
+
+### Event Processing Pipeline
+
+```text
+POST /events
+      │
+      ▼
+Persist Event
+      │
+      ▼
+Update event_counts
+      │
+      ▼
+Publish Event
+      │
+      ▼
+HTTP Response
+
+========================
+
+BlockingQueue
+      │
+      ▼
+EventConsumer
+      │
+      ▼
+RuleEngine
+      │
+      ▼
+AlertService
+      │
+      ▼
+NotificationService
+```
 
 ---
 
 ### Frontend (React + Vite) — `:5173`
 
-- Dashboard, Rules, Event Simulator, Alerts, and Notifications pages.
-- Auto-refreshing dashboard metrics.
-- Snackbar when new alerts/notifications are generated.
-- Rich in-app toast notification system:
-  - Multiple stacked toasts.
-  - Slide-in / slide-out animations.
-  - Auto-dismiss + manual dismiss.
-  - Maximum visible toast limit.
+- Dashboard
+- Rules
+- Event Simulator
+- Alerts
+- Notifications
+- Auto-refreshing dashboard metrics
+- Snackbar for new alerts and notifications
+- Rich toast notification system:
+  - Multiple stacked toasts
+  - Slide-in / slide-out animations
+  - Auto-dismiss + manual dismiss
+  - Maximum visible toast limit
 
 ---
 
-### Load simulator (Standalone Java)
+### Load Simulator (Standalone Java)
 
-- Mimics an upstream microservice by POSTing events over HTTP.
-- Configurable:
+- Mimics upstream microservices by POSTing events over HTTP.
+- Supports:
   - `--rate`
   - `--threads`
   - `--declineRate`
@@ -63,7 +107,8 @@ Hybrid event counting strategy:
   - `--duration`
   - `--retries`
   - `--backoffMs`
-- Generates a stable UUID (`eventId`) for every logical event; intentionally duplicated deliveries reuse the same UUID to simulate at-least-once delivery semantics.
+- Generates stable UUIDs (`eventId`) for logical events.
+- Duplicate deliveries intentionally reuse the same UUID.
 - Retry with exponential backoff.
 - Reports throughput and p50 / p95 / p99 latency.
 
@@ -71,62 +116,64 @@ Hybrid event counting strategy:
 
 ## 2. What's been validated 🔬
 
-End-to-end pipeline verified under load (single laptop, local PostgreSQL).
+The synchronous and asynchronous implementations were benchmarked under identical workloads.
 
-| Scenario | Target | Achieved | p50 | p95 | p99 | Failures | Notes |
-|----------|--------|----------|-----|-----|-----|----------|-------|
-| Baseline | 2,000 ev/s | **1,699 ev/s** | 5 ms | 29 ms | 105 ms | 0 | Healthy |
-| High Throughput | 8,000 ev/s | **2,884 ev/s** | 27 ms | 67 ms | 97 ms | 0 | Stable sustained throughput |
-| High Throughput + 20% Duplicate Deliveries | 8,000 ev/s | **2,668 ev/s** | 30 ms | 72 ms | 115 ms | 0 | Idempotency validated under load |
-| Overload (15,000 ev/s, 100% declines) | Pending | — | — | — | — | — | To be rerun after latest optimizations |
-
----
-
-### Key findings
-
-- Alert generation is **not** the primary bottleneck; synchronous per-event rule evaluation dominates request latency.
-- Hybrid bucket-based counting significantly reduced evaluation cost by replacing full-window scans with minute-level aggregation plus exact boundary counting.
-- Event ingestion is idempotent: duplicate deliveries are processed exactly once and no longer inflate event counts or generate duplicate alerts or notifications.
-- Under duplicate-delivery load, the default HikariCP connection pool became the scalability bottleneck. Increasing the pool size from **10 → 30** eliminated connection acquisition timeouts and restored stable throughput.
-- At realistic traffic rates the system remains stable and degrades gracefully under sustained load.
-- Because ingestion and evaluation are synchronous, overload manifests as increased latency and reduced throughput rather than dropped requests.
+| Scenario | Sync Throughput | Async Throughput | Observation |
+|----------|----------------:|-----------------:|-------------|
+| Baseline (2k ev/s) | **1,643 ev/s** | **1,486 ev/s** | Comparable performance |
+| Baseline + Duplicates | **1,975 ev/s** | **1,919 ev/s** | Nearly identical |
+| High Throughput (8k ev/s) | **1,682 ev/s** | **1,915 ev/s** | Async performs better |
+| High Throughput + Duplicates | **2,140 ev/s** | **2,467 ev/s** | Largest improvement |
 
 ---
 
-## 3. Event ingestion guarantees
+### Key Findings
 
-- Every logical business event is identified by a client-generated `eventId` (UUID).
-- Duplicate deliveries intentionally reuse the same `eventId`.
-- PostgreSQL enforces uniqueness through a unique constraint on `events.event_id`.
-- Duplicate deliveries are acknowledged successfully without re-persisting the event.
-- Duplicate deliveries do **not** update minute buckets.
-- Duplicate deliveries do **not** trigger rule evaluation.
-- Duplicate deliveries do **not** generate duplicate alerts or notifications.
+- Event persistence and aggregation now dominate the synchronous ingestion path.
+- Rule evaluation is no longer part of the latency-critical request path.
+- Asynchronous processing improves throughput under higher concurrency.
+- Duplicate deliveries continue to satisfy exactly-once processing semantics.
+- Connection pool tuning significantly improved sustained throughput.
+- The producer-consumer architecture establishes a clear migration path toward Kafka.
+
+---
+
+## 3. Event Ingestion Guarantees
+
+- Every logical business event is identified by a client-generated `eventId`.
+- PostgreSQL enforces uniqueness using `UNIQUE(events.event_id)`.
+- Duplicate events are acknowledged successfully.
+- Duplicate events are not persisted.
+- Duplicate events are not published to the queue.
+- Duplicate events do not update aggregation buckets.
+- Duplicate events do not trigger rule evaluation.
+- Duplicate events do not generate alerts.
+- Duplicate events do not generate notifications.
 - Every logical event is processed exactly once.
 
 ---
 
-## 4. Architecture decisions
+## 4. Architecture Decisions
 
-- Rule evaluation intentionally remains synchronous to keep the MVP simple and easy to reason about.
-- PostgreSQL serves as the system of record for events, alerts, notifications, and aggregated event counts.
-- Rule metadata is cached in memory while event statistics remain database-backed.
-- Idempotency is enforced at the database layer using atomic constraints rather than application-side existence checks.
+- Asynchronous producer-consumer architecture separates ingestion from downstream processing.
+- PostgreSQL remains the system of record.
+- Rule metadata is cached in memory.
+- Minute-level aggregation minimizes counting overhead.
+- Database-enforced idempotency guarantees exactly-once logical event processing.
+- An in-memory `LinkedBlockingQueue` validates the asynchronous architecture before introducing Kafka.
 
 ---
 
-## 5. Known limitations / production gaps
+## 5. Known Limitations / Production Gaps
 
-### Correctness / reliability
+### Correctness / Reliability
 
-1. **Synchronous ingestion**
-   Rule evaluation still executes inline on `POST /events`, coupling client latency to processing time and limiting burst absorption.
-
-2. **Unbounded event storage**
-   No retention, archival, or partitioning strategy for historical events.
-
-3. **Minute-level aggregation**
-   Hybrid counting is substantially more scalable than full-window scans but intentionally trades second-level precision for simplicity.
+1. Queue exists only in memory.
+2. Events published to the queue are not durable.
+3. Single consumer thread limits processing scalability.
+4. Event processing is eventually consistent.
+5. Minute-level aggregation intentionally trades second-level precision for simplicity.
+6. No retention or archival strategy for historical events.
 
 ---
 
@@ -135,19 +182,22 @@ End-to-end pipeline verified under load (single laptop, local PostgreSQL).
 1. No authentication / authorization.
 2. No API rate limiting.
 3. No automated tests.
-4. Schema-on-startup instead of versioned migrations (Flyway/Liquibase).
+4. Schema-on-startup instead of Flyway/Liquibase.
 5. Development CORS configuration.
-6. Notifications are persisted but not delivered through real channels.
-7. No observability stack (metrics, tracing, structured logging).
+6. Notifications are persisted but not delivered.
+7. No observability stack.
 8. Single-instance deployment.
 9. Connection pool tuning remains workload dependent.
 
 ---
 
-### Product behavior
+### Product Behaviour
 
-- Once an alert is OPEN, the rule remains silent until the alert is resolved.
-- No escalation, cooldown, auto-resolve, or re-notification strategy.
+- One OPEN alert per rule.
+- No escalation.
+- No cooldown.
+- No auto-resolution.
+- No re-notification strategy.
 
 ---
 
@@ -155,14 +205,17 @@ End-to-end pipeline verified under load (single laptop, local PostgreSQL).
 
 ### Phase 3 — Scale & Reliability
 
-- [x] Introduce end-to-end event identity (`eventId`).
-- [x] Implement idempotent event ingestion.
-- [x] Extend simulator with configurable duplicate deliveries.
-- [x] Validate idempotency under load.
-- [ ] Continue connection pool tuning under increasing concurrency.
-- [ ] Introduce asynchronous ingestion via Kafka (or similar queue) to decouple ingestion from rule evaluation.
-- [ ] Add configurable burst/spike mode to the simulator.
-- [ ] Benchmark queue-backed architecture against synchronous ingestion.
+- [x] End-to-end event identity.
+- [x] Database-enforced idempotent ingestion.
+- [x] Duplicate delivery simulation.
+- [x] Rule cache.
+- [x] Hybrid event counting.
+- [x] Asynchronous producer-consumer processing.
+- [x] Benchmark synchronous vs asynchronous architectures.
+- [ ] Replace in-memory queue with Kafka.
+- [ ] Introduce multiple consumer threads.
+- [ ] Add burst/spike traffic simulation.
+- [ ] Benchmark Kafka-based architecture.
 
 ---
 
@@ -171,23 +224,22 @@ End-to-end pipeline verified under load (single laptop, local PostgreSQL).
 - [ ] Authentication & authorization.
 - [ ] API rate limiting.
 - [ ] Flyway/Liquibase migrations.
-- [ ] Real notification channels (Email / Slack / PagerDuty).
-- [ ] Observability (Prometheus, structured logs, tracing).
-- [ ] Automated integration and load tests.
-- [ ] Event retention / partitioning.
-- [ ] Alert escalation, cooldown, and auto-resolve strategies.
+- [ ] Kafka consumer groups.
+- [ ] Dead-letter queues.
+- [ ] Retry topics.
+- [ ] Email / Slack / PagerDuty integration.
+- [ ] Observability (Prometheus, tracing, structured logging).
+- [ ] Event retention & partitioning.
+- [ ] Alert escalation and auto-resolution.
 
 ---
 
-## 7. Out of scope (current)
+## 7. Out of Scope (Current)
 
 - Multi-region deployment.
 - High availability / clustering.
-- Real-time WebSockets.
 - Distributed stream processing.
 - Authentication (until Phase 4).
-
----
 
 ## 7. How to run
 
@@ -221,3 +273,32 @@ DROP TABLE IF EXISTS events CASCADE;
 DROP TABLE IF EXISTS rules CASCADE;
 
 \dt -> for viewing tables
+
+---
+
+# Current Status / Addendum — Multi-Channel Notification Delivery Completed (2026-08-10)
+
+This addendum records the current implementation state without modifying earlier content in this document. Where earlier statements conflict with today's implementation, this addendum is authoritative.
+
+## Current state
+
+- **Notifications are now externally delivered.** Notifications are no longer console-only:
+  - `console` channel — always on (development/fallback).
+  - `slack` channel — real delivery via the Slack Incoming Webhook when `SLACK_WEBHOOK_URL` is set.
+- **Automated tests now exist.** The repository previously had no automated tests; the notification-delivery milestone added the first JUnit 5 tests (25 tests, all passing):
+  - `SlackNotificationChannelTest` (JDK `HttpServer` fake webhook);
+  - `NotificationDispatcherTest` (retry/backoff, non-retryable fast-fail, queue-full rejection, non-blocking dispatch, startup re-drive);
+  - `NotificationDeliveryStoreTest` + `NotificationServiceTest` (DB-gated on live local Postgres).
+- **Persisted delivery status** — `notification_deliveries` tracks `PENDING / SENT / FAILED`, attempt counts, errors, and timestamps.
+- **Verified builds** — `./gradlew build` and the frontend `vite build` both pass.
+- **E2E verification** — validated with a real backend + fake Slack webhook (success, failure-with-retries, and startup re-drive of stale PENDING).
+- **Real Slack verification** — validated against the real Slack Incoming Webhook (deliveries `slack=SENT` with one attempt and no error after the fake server was stopped).
+
+## Current limitation
+
+- Slack webhook delivery is at-least-once and can theoretically duplicate a message if the response is lost.
+- **ntfy** is planned as a second channel but is not implemented.
+
+## Notes on earlier statements
+
+- The earlier statements "Notifications — delivery currently logged to the console", "Notifications are persisted but not delivered", and "No automated tests" reflect an earlier milestone and are superseded by the addendum above.

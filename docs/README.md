@@ -4,37 +4,26 @@ A mini **Datadog-style Alert Monitoring System** built with **Java, Javalin, Pos
 
 The system ingests business events, evaluates configurable alerting rules, opens alerts when thresholds are exceeded within sliding time windows, and manages the complete alert lifecycle (**OPEN → ACKNOWLEDGED → RESOLVED**).
 
-The current implementation includes:
+The current implementation uses an **asynchronous producer-consumer architecture**, where events are persisted synchronously for durability before being processed asynchronously by a background consumer.
 
-- Rule cache with lock-free hot-path lookups
-- Hybrid event counting using minute-level aggregation
-- Database-enforced event idempotency
-- Duplicate delivery handling
-- Alert lifecycle management
-- Standalone Java load simulator
-- Interactive Swagger API documentation
+## Features
 
-- **Backend** — Java + Javalin REST API, PostgreSQL storage (**http://localhost:7070**)
-- **Frontend** — React + Vite dashboard (**http://localhost:5173**)
+### Backend
 
----
-
-# Features
-
-## Backend
-
-- Event ingestion API
+- Asynchronous event ingestion
+- Producer-consumer event processing
 - Rule CRUD operations
 - Sliding-window alert evaluation
 - Rule cache using immutable snapshots
 - Hybrid event counting
-- Event idempotency using UUID-based event identifiers
+- Database-enforced event idempotency
 - Alert lifecycle management
-- Notification persistence
+- Multi-channel notification delivery (Slack Incoming Webhook + console fallback)
+- Notification delivery status tracking (PENDING / SENT / FAILED, attempts, errors)
 - Dashboard metrics
-- Swagger/OpenAPI documentation
+- Swagger / OpenAPI documentation
 
-## Frontend
+### Frontend
 
 - Dashboard
 - Rules management
@@ -43,12 +32,37 @@ The current implementation includes:
 - Notifications
 - Live toast notifications
 
-## Performance
+### Performance
 
 - Standalone Java load simulator
 - Duplicate delivery simulation
 - Retry with exponential backoff
 - Throughput and latency reporting (p50 / p95 / p99)
+- Synchronous vs asynchronous benchmarking
+
+---
+
+# Tech Stack
+
+### Backend
+
+- Java 17
+- Javalin
+- PostgreSQL
+- HikariCP
+- Gradle
+
+### Frontend
+
+- React
+- Vite
+
+### Infrastructure
+
+- LinkedBlockingQueue (current asynchronous pipeline)
+- PostgreSQL
+- Dedicated notification-delivery worker pool (decoupled from the event consumer)
+- Swagger / OpenAPI
 
 ---
 
@@ -56,27 +70,27 @@ The current implementation includes:
 
 | Tool | Version | Notes |
 |------|---------|-------|
-| JDK | 17+ | Backend targets Java 17 bytecode |
+| JDK | 17+ | Backend targets Java 17 |
 | Gradle | Wrapper (`./gradlew`) | No installation required |
 | Node + npm | Node 20+ | Frontend |
-| PostgreSQL | 14+ | Local instance on port 5432 |
+| PostgreSQL | 14+ | Local instance |
 
 ---
 
 # One-Time Setup
 
-## 1. Create PostgreSQL Role & Database
+## Create PostgreSQL Database
 
 ```bash
 psql -d postgres -c "CREATE ROLE alerting_user LOGIN;"
 psql -d postgres -c "CREATE DATABASE alerting OWNER alerting_user;"
 ```
 
-The database schema is created automatically when the backend starts.
+The schema is created automatically during application startup.
 
 ---
 
-## 2. Install Frontend Dependencies
+## Install Frontend Dependencies
 
 ```bash
 cd frontend
@@ -93,13 +107,13 @@ npm install
 ./gradlew run
 ```
 
-Runs on:
+Backend:
 
 ```
 http://localhost:7070
 ```
 
-Swagger UI:
+Swagger:
 
 ```
 http://localhost:7070/swagger
@@ -114,7 +128,7 @@ cd frontend
 npm run dev
 ```
 
-Runs on:
+Frontend:
 
 ```
 http://localhost:5173
@@ -124,23 +138,29 @@ http://localhost:5173
 
 ## Load Simulator
 
-Example:
+Baseline:
 
 ```bash
-./gradlew :simulator:run --args="--rate 2000 --threads 40 --declineRate 8 --duration 60"
+./gradlew :simulator:run --args="--rate 2000 --threads 20 --declineRate 70 --duration 60"
 ```
 
-Example with duplicate delivery:
+Duplicate delivery:
 
 ```bash
-./gradlew :simulator:run --args="--rate 8000 --threads 100 --declineRate 8 --duplicateRate 20 --duration 60"
+./gradlew :simulator:run --args="--rate 2000 --threads 20 --declineRate 70 --duplicateRate 20 --duration 60"
+```
+
+High throughput:
+
+```bash
+./gradlew :simulator:run --args="--rate 8000 --threads 100 --declineRate 70 --duration 60"
 ```
 
 ---
 
 # Configuration
 
-Backend environment variables:
+### Backend
 
 | Variable | Default |
 |----------|---------|
@@ -148,7 +168,30 @@ Backend environment variables:
 | DB_USER | alerting_user |
 | DB_PASSWORD | *(empty)* |
 
-Frontend:
+### Notification Delivery
+
+External notification channels are enabled purely through environment variables; secrets are never hardcoded. The **console** channel is always available as a development/fallback. **Slack** is enabled only when `SLACK_WEBHOOK_URL` is set.
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| SLACK_WEBHOOK_URL | *(unset — Slack disabled)* | Slack Incoming Webhook URL (secret; never logged) |
+| NOTIFICATION_DELIVERY_THREADS | 2 | Delivery worker threads |
+| NOTIFICATION_DELIVERY_QUEUE | 1000 | Bounded delivery queue capacity |
+| NOTIFICATION_MAX_ATTEMPTS | 3 | Max delivery attempts per channel (bounded retries) |
+| NOTIFICATION_BACKOFF_BASE_MS | 1000 | Exponential backoff base |
+| NOTIFICATION_BACKOFF_CAP_MS | 30000 | Backoff cap |
+| NOTIFICATION_HTTP_CONNECT_TIMEOUT_MS | 5000 | Per-channel HTTP connect timeout |
+| NOTIFICATION_HTTP_REQUEST_TIMEOUT_MS | 10000 | Per-channel HTTP request timeout |
+| NOTIFICATION_STALE_REDRIVE_MS | 30000 | Age after which stale PENDING deliveries are re-driven on startup |
+| NOTIFICATION_DASHBOARD_URL | http://localhost:5173 | Dashboard link embedded in delivered messages |
+
+Example (PowerShell):
+
+```powershell
+$env:SLACK_WEBHOOK_URL="https://hooks.slack.com/services/T0000/B0000/XXXX"
+```
+
+### Frontend
 
 | Variable | Default |
 |----------|---------|
@@ -166,17 +209,17 @@ Frontend:
 | GET | `/rules/{id}` | Get rule |
 | PUT | `/rules/{id}` | Update rule |
 | DELETE | `/rules/{id}` | Soft delete rule |
-| POST | `/events` | Ingest an event (idempotent) |
+| POST | `/events` | Ingest event |
 | GET | `/events` | List events |
 | GET | `/alerts` | List alerts |
 | GET | `/alerts/{id}` | Get alert |
 | PATCH | `/alerts/{id}/acknowledge` | Acknowledge alert |
 | PATCH | `/alerts/{id}/resolve` | Resolve alert |
-| GET | `/notifications` | List notifications |
+| GET | `/notifications` | List notifications with per-channel delivery status |
 | GET | `/dashboard` | Dashboard metrics |
-| GET | `/internal/cache` | Rule cache diagnostics |
+| GET | `/internal/cache` | Rule cache metrics |
 
-Interactive documentation:
+Interactive API:
 
 ```
 http://localhost:7070/swagger
@@ -189,40 +232,50 @@ http://localhost:7070/swagger
 Every logical business event carries a unique **eventId (UUID)**.
 
 ```
-Client
-    │
 POST /events
-    │
-    ▼
-EventService
-    │
-    ▼
-Duplicate?
- ┌──────┴──────┐
- │             │
-Yes           No
- │             │
-Return     Persist Event
-             │
-             ▼
-     Update event_counts
-             │
-             ▼
-      Rule Cache Lookup
-             │
-             ▼
- Hybrid Event Counting
-             │
-             ▼
-      Alert Generation
-             │
-             ▼
- Notification Creation
+      │
+      ▼
+Persist Event
+      │
+      ▼
+Update event_counts
+      │
+      ▼
+Publish Event
+      │
+      ▼
+HTTP Response
+
+========================
+
+BlockingQueue
+      │
+      ▼
+EventConsumer
+      │
+      ▼
+RuleEngine
+      │
+      ▼
+AlertService
+      │
+      ▼
+NotificationService (persists notification + PENDING deliveries in one tx)
+      │
+      ▼
+NotificationDispatcher (bounded worker pool — never blocks the EventConsumer)
+      │
+      ├── NotificationChannel[console] → log (dev/fallback, always on)
+      ├── NotificationChannel[slack]   → Slack Incoming Webhook (if SLACK_WEBHOOK_URL set)
+      │
+      ▼
+notification_deliveries (PENDING → SENT / FAILED, attempts, errors)
 ```
 
-Only newly ingested events participate in rule evaluation.
+External delivery runs exclusively on `notification-delivery-*` threads with bounded retries
+(exponential backoff + jitter), per-channel timeouts, and startup re-drive of stale PENDING rows.
 
-Duplicate deliveries are acknowledged but ignored.
+Duplicate events are acknowledged immediately but are not persisted, published, or processed further.
 
 ---
 
@@ -232,11 +285,10 @@ The evaluation engine combines three optimizations.
 
 ## Rule Cache
 
-Active rules are cached in memory and indexed by event type.
-
-Reads are lock-free using immutable snapshots published through a `volatile` reference.
-
-Updates rebuild the cache atomically after database writes.
+- Active rules cached in memory.
+- Immutable snapshots.
+- Lock-free reads.
+- Atomic cache rebuilds.
 
 ---
 
@@ -244,8 +296,8 @@ Updates rebuild the cache atomically after database writes.
 
 Threshold evaluation combines:
 
-- minute-level aggregated buckets (`event_counts`)
-- exact `COUNT(*)` over the active boundary minute
+- minute-level aggregated buckets
+- exact boundary-minute counting
 
 This preserves correctness after alert resolution while avoiding expensive full-window scans.
 
@@ -253,9 +305,7 @@ This preserves correctness after alert resolution while avoiding expensive full-
 
 ## Alert Idempotency
 
-Only one OPEN alert may exist per rule.
-
-A partial unique database index guarantees duplicate OPEN alerts cannot be created.
+A partial unique index guarantees that only one OPEN alert exists for a rule at any time.
 
 ---
 
@@ -265,8 +315,8 @@ Every logical business event carries a client-generated UUID (`eventId`).
 
 PostgreSQL enforces uniqueness using:
 
-```text
-events.event_id UNIQUE
+```sql
+UNIQUE(events.event_id)
 ```
 
 Persistence uses:
@@ -275,28 +325,17 @@ Persistence uses:
 INSERT ... ON CONFLICT DO NOTHING
 ```
 
-Duplicate deliveries:
+Duplicate events:
 
 - are acknowledged successfully
 - are not persisted
-- do not update minute buckets
+- are not published to the queue
+- do not update event counts
 - do not trigger rule evaluation
-- do not generate duplicate alerts
-- do not generate duplicate notifications
+- do not create alerts
+- do not create notifications
 
-This provides exactly-once processing semantics for logical business events.
-
----
-
-# Frontend
-
-| Page | Description |
-|------|-------------|
-| Dashboard | Metrics overview |
-| Rules | Rule management |
-| Event Simulator | Send test events |
-| Alerts | Alert lifecycle management |
-| Notifications | Notification feed |
+This provides exactly-once processing for logical business events.
 
 ---
 
@@ -309,20 +348,16 @@ alertMonitoring/
 │   ├── App.java
 │   ├── config/
 │   ├── evaluation/
-│   ├── rule/
 │   ├── event/
+│   ├── rule/
 │   ├── alert/
 │   ├── notification/
 │   ├── dashboard/
-│   └── resources/schema.sql
+│   └── resources/
 │
 ├── simulator/
-│   ├── Simulator.java
-│   └── Metrics.java
 │
 ├── frontend/
-│   ├── src/
-│   └── package.json
 │
 ├── docs/
 │
@@ -335,27 +370,50 @@ alertMonitoring/
 
 # Current Architecture
 
-Current implementation characteristics:
+Current implementation:
 
-- Synchronous event ingestion
+- Asynchronous producer-consumer architecture
+- Background event processing
+- In-memory `LinkedBlockingQueue`
 - Rule cache
 - Hybrid event counting
 - Database-enforced idempotency
 - PostgreSQL persistence
-- Single backend instance
+- Single background consumer
 
-The next architectural milestone introduces asynchronous event ingestion using a durable message queue (Kafka or equivalent) to decouple request handling from rule evaluation.
+Current limitations:
+
+- In-memory queue (non-durable)
+- Single consumer thread
+- Single backend instance
+- Notifications delivered via Slack webhook or console; additional channels (ntfy, email) planned
+- Webhook delivery is at-least-once (duplicates possible if a response is lost); delivery state is persisted for visibility and startup re-drive
+
+The next architectural milestone replaces the in-memory queue with **Apache Kafka**, enabling durable messaging, consumer groups, replay capability, and horizontal scaling.
 
 ---
 
-# Additional Documentation
+# Documentation
 
-For detailed documentation, see:
+Detailed documentation is available in the `docs/` directory.
 
-- [Architecture](docs/ARCHITECTURE.md)
-- [Architectural Decisions](docs/DECISIONS.md)
-- [Project Status](docs/PROJECT_STATUS.md)
-- [Roadmap](docs/ROADMAP.md)
-- [API Reference](docs/API.md)
-- [Load Test Results](docs/LOAD_TEST_RESULTS.md)
-- [Current Task](docs/CURRENT_TASK.md)
+- Architecture
+- Architectural Decisions (ADRs)
+- Project Status
+- Load Test Results
+- API Reference
+- Current Task
+- Roadmap
+
+---
+
+# Notification Delivery — Current Status Update (2026-08-10)
+
+This addendum records verification status for the **Multi-Channel Notification Delivery** milestone. It is appended without modifying any earlier content.
+
+- **Implemented and verified:** real Slack Incoming Webhook delivery, console fallback, the `NotificationChannel` abstraction, asynchronous delivery on a dedicated bounded worker pool, persisted `PENDING / SENT / FAILED` delivery status, bounded retries with exponential backoff + jitter, per-channel HTTP timeouts, Slack handling for 2xx / 429 (`Retry-After`) / 5xx / network errors / non-retryable 4xx, startup re-drive of stale `PENDING` deliveries, and transactional creation of notifications + delivery records with dispatch only after commit.
+- **Frontend:** delivery status is surfaced per channel (badges with attempt counts/errors) and in the bell drawer.
+- **API/OpenAPI:** `GET /notifications` returns `deliveries[]`; OpenAPI documents the delivery objects.
+- **Verification:** 25 automated JUnit 5 tests pass; `./gradlew build` passes (all subprojects); frontend `vite build` passes; E2E verified with a real backend and a fake Slack webhook (success, failure-with-retries, startup re-drive); real Slack delivery verified (`slack=SENT`, one attempt, no error).
+- **Current limitation:** Slack webhook delivery is at-least-once and can theoretically duplicate a message if the HTTP response is lost.
+- **Planned:** ntfy as a second provider — planned, not implemented.

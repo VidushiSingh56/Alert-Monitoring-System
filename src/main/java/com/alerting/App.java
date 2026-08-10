@@ -11,7 +11,12 @@ import com.alerting.event.EventController;
 import com.alerting.event.EventService;
 import com.alerting.event.InMemoryEventPublisher;
 import com.alerting.notification.NotificationController;
+import com.alerting.notification.NotificationDeliveryStore;
+import com.alerting.notification.NotificationDispatcher;
 import com.alerting.notification.NotificationService;
+import com.alerting.notification.channel.ConsoleNotificationChannel;
+import com.alerting.notification.channel.NotificationChannel;
+import com.alerting.notification.channel.SlackNotificationChannel;
 import com.alerting.rule.CacheController;
 import com.alerting.rule.RuleController;
 import com.alerting.rule.RuleService;
@@ -21,6 +26,9 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.javalin.Javalin;
 import io.javalin.http.staticfiles.Location;
 import io.javalin.json.JavalinJackson;
+
+import java.util.ArrayList;
+import java.util.List;
 
 public class App {
 
@@ -39,7 +47,21 @@ public class App {
         log.info("Loaded {} active rules into the cache", ruleService.getCacheStats().activeRules());
         EventService eventService = new EventService();
         AlertService alertService = new AlertService();
-        NotificationService notificationService = new NotificationService();
+
+        // Notification delivery: console is always available (dev/fallback); Slack is
+        // registered only when SLACK_WEBHOOK_URL is set so the app runs without secrets.
+        List<NotificationChannel> channels = new ArrayList<>();
+        channels.add(new ConsoleNotificationChannel());
+        SlackNotificationChannel slack = new SlackNotificationChannel();
+        if (slack.isConfigured()) {
+            channels.add(slack);
+            log.info("Slack notification channel enabled");
+        } else {
+            log.warn("SLACK_WEBHOOK_URL not set — external notifications disabled, console channel only");
+        }
+        NotificationDeliveryStore deliveryStore = new NotificationDeliveryStore();
+        NotificationDispatcher notificationDispatcher = new NotificationDispatcher(channels, deliveryStore);
+        NotificationService notificationService = new NotificationService(notificationDispatcher, deliveryStore);
         RuleEngine ruleEngine = new RuleEngine(ruleService, eventService, alertService, notificationService);
 
         DashboardService dashboardService = new DashboardService();
@@ -49,6 +71,9 @@ public class App {
         InMemoryEventPublisher eventPublisher = new InMemoryEventPublisher();
         EventConsumer eventConsumer = new EventConsumer(ruleEngine, eventPublisher);
         eventConsumer.start();
+
+        // Crash recovery: re-drive deliveries left PENDING across a restart.
+        notificationDispatcher.recoverPending();
 
         EventController eventController = new EventController(eventService, eventPublisher);
         AlertController alertController = new AlertController(alertService);
@@ -79,7 +104,10 @@ public class App {
         notificationController.register(app);
         dashboardController.register(app);
 
-        Runtime.getRuntime().addShutdownHook(new Thread(eventConsumer::shutdown));
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            eventConsumer.shutdown();
+            notificationDispatcher.shutdown();
+        }));
 
         app.start(7070);
     }

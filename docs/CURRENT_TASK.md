@@ -2,15 +2,17 @@
 
 ## Objective
 
-Implement **asynchronous event ingestion** to decouple HTTP request handling from rule evaluation.
+Implement asynchronous event processing to decouple HTTP request handling from rule evaluation.
 
-The goal is to allow the ingestion API to acknowledge events immediately while processing rule evaluation and notification generation asynchronously through a message queue.
+The current implementation persists events synchronously to PostgreSQL for durability and idempotency before publishing them to an in-memory queue. A dedicated background consumer performs rule evaluation, alert generation, and notification persistence independently of the HTTP request lifecycle.
+
+This milestone establishes a producer-consumer architecture while preserving existing business logic and prepares the system for a future Kafka-based implementation.
 
 ---
 
 ## Design Summary
 
-The current architecture performs event ingestion and rule evaluation synchronously within the same HTTP request.
+Previously, event ingestion and rule evaluation executed synchronously within the same HTTP request.
 
 ```
 Client
@@ -30,7 +32,7 @@ Create Notification
 HTTP Response
 ```
 
-The next iteration will decouple ingestion from processing.
+The current architecture decouples ingestion from downstream processing.
 
 ```
 Client
@@ -39,12 +41,14 @@ POST /events
    │
 Persist Event
    │
+Update event_counts
+   │
 Publish Event
    │
-HTTP 202 Accepted
+HTTP Response
         │
         ▼
-   Message Queue
+ In-Memory Queue
         │
         ▼
  Event Consumer
@@ -53,17 +57,17 @@ Rule Evaluation
         │
 Alert Generation
         │
-Notification
+Notification Persistence
 ```
 
-Key design goals:
+Key design goals achieved:
 
-- Decouple ingestion from processing.
-- Reduce client-facing latency.
-- Absorb traffic bursts.
-- Improve scalability.
-- Preserve exactly-once processing using existing event idempotency.
-- Keep PostgreSQL as the source of truth.
+- Decoupled ingestion from processing.
+- Reduced request-path responsibilities.
+- Established producer-consumer architecture.
+- Preserved exactly-once processing using existing event idempotency.
+- Kept PostgreSQL as the system of record.
+- Prepared the architecture for Kafka migration.
 
 ---
 
@@ -73,72 +77,125 @@ Key design goals:
 
 - EventController
 - EventService
+- EventPublisher
+- InMemoryEventPublisher
+- EventConsumer
 - RuleEngine
 - AlertService
 - NotificationService
 
 ### Infrastructure
 
-- Message queue (Kafka or equivalent)
-- Consumer worker
-- Producer abstraction
+Current:
+
+- LinkedBlockingQueue
+- Background consumer thread
+
+Future:
+
+- Kafka
+- Consumer groups
+- Durable messaging
 
 ### Simulator
 
-No functional changes expected.
+No functional changes were required.
 
-Existing simulator should continue generating:
+Existing simulator continues to support:
 
 - configurable event rate
 - duplicate deliveries
 - retries
+- configurable concurrency
 
 ---
 
-## Implementation Checklist
+## Implementation Summary
 
-- [ ] Choose queue implementation (Kafka or equivalent)
-- [ ] Introduce producer abstraction
-- [ ] Publish newly ingested events to the queue
-- [ ] Implement background consumer
-- [ ] Move rule evaluation to the consumer
-- [ ] Move notification generation to the consumer
-- [ ] Preserve idempotent processing
-- [ ] Return HTTP acknowledgement immediately after ingestion
-- [ ] Benchmark synchronous vs asynchronous architectures
-- [ ] Update architecture documentation
+### Completed
+
+- Introduced `EventPublisher` abstraction.
+- Implemented `InMemoryEventPublisher` using `LinkedBlockingQueue`.
+- Added dedicated `EventConsumer` background worker.
+- Moved rule evaluation out of the HTTP request path.
+- Moved alert generation to asynchronous processing.
+- Moved notification persistence to asynchronous processing.
+- Preserved existing event idempotency guarantees.
+- Preserved synchronous event persistence.
+- Added graceful startup and shutdown of the background worker.
+- Benchmarked synchronous and asynchronous implementations.
+- Updated architecture documentation.
+
+---
+
+## Performance Validation
+
+Benchmarking compared synchronous and asynchronous implementations using the existing simulator.
+
+Observed characteristics:
+
+- Under moderate load, throughput remained comparable because event persistence and aggregation remain synchronous.
+- Under higher concurrency, asynchronous processing improved throughput by removing rule evaluation from the latency-critical request path.
+- Duplicate handling remained correct in both implementations.
+- No request failures were observed during benchmark runs.
+
+Conclusion:
+
+The dominant synchronous work during ingestion is currently database persistence and aggregation updates rather than rule evaluation. The asynchronous architecture nevertheless provides cleaner separation of concerns and establishes the foundation for distributed event processing.
+
+---
+
+## Current Limitations
+
+- Queue is in-memory only.
+- Events are not durable after publication.
+- Single consumer thread.
+- Consumer cannot scale across multiple application instances.
+- Event processing remains eventually consistent after ingestion.
 
 ---
 
 ## Known Risks
 
 - Eventual consistency between ingestion and alert creation.
-- Queue consumer failures.
-- Message ordering.
-- Duplicate deliveries from the queue.
-- Offset management and recovery.
-- Exactly-once semantics across producer and consumer.
+- Queue contents are lost on process restart.
+- Single consumer limits processing scalability.
+- Duplicate delivery handling will need to be revisited when migrating to Kafka.
 
 ---
 
 ## Out of Scope
 
-- Distributed Kafka deployment.
-- Multiple consumer groups.
-- Dead-letter queues.
-- Retry topics.
-- Notification delivery (Email / Slack / PagerDuty).
-- Multi-region deployment.
+- Kafka deployment
+- Multiple consumer groups
+- Dead-letter queues
+- Retry topics
+- Distributed processing
+- Notification delivery (Email / Slack / PagerDuty)
+- Multi-region deployment
 
 ---
 
-## Open Questions
+## Next Milestone (Kafka)
 
-- Which queue implementation should be used for the MVP?
-- Should events be persisted before publishing or after publishing?
-- Should the producer be transactional?
-- How should consumer failures be retried?
-- What acknowledgement semantics should the API expose (200 vs 202)?
+The next evolution replaces the in-memory queue with Kafka.
+
+Planned improvements:
+
+- Durable message persistence.
+- Horizontal consumer scaling.
+- Consumer groups.
+- Replay capability.
+- Improved fault tolerance.
+- Independent scaling of ingestion and processing.
+
+Open design questions:
+
+- Transactional producer vs Outbox Pattern.
+- Kafka partition strategy.
+- Consumer retry policy.
+- Offset commit strategy.
+- Dead-letter queue design.
 
 ---
 
@@ -153,4 +210,18 @@ Existing simulator should continue generating:
 | 2026-07-16 | Event identity (`eventId`) implemented | ✅ |
 | 2026-07-16 | Database-enforced event idempotency completed | ✅ |
 | 2026-07-16 | Duplicate simulator support completed | ✅ |
-| 2026-07-16 | Begin asynchronous ingestion milestone | 🚧 |
+| 2026-07-17 | Introduced asynchronous producer-consumer architecture using `LinkedBlockingQueue` | ✅ |
+| 2026-07-17 | Implemented background `EventConsumer` for rule evaluation | ✅ |
+| 2026-07-17 | Benchmarked synchronous vs asynchronous implementations | ✅ |
+| Next | Replace in-memory queue with Kafka | ⏳ |
+
+---
+
+# Current Status / Addendum (2026-08-10)
+
+This document describes the **Asynchronous Event Processing** milestone, which is complete. It is preserved for history; the addendum below records later work.
+
+- The **Multi-Channel Notification Delivery** milestone has since been completed: notifications are delivered to real Slack (Incoming Webhook) with a console fallback, delivery status is persisted, and delivery runs asynchronously on a dedicated bounded worker pool.
+- The earlier "Out of Scope" list mentioned "Notification delivery (Email / Slack / PagerDuty)". Slack-first delivery is now implemented; ntfy is planned as the next channel; Email / PagerDuty remain out of scope.
+- The repository now includes automated tests (25 JUnit 5 tests, passing) and both `./gradlew build` and the frontend `vite build` pass.
+- The next milestone remains Kafka-backed durable messaging.

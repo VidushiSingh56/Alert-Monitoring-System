@@ -13,6 +13,7 @@ tags:
   - name: Rules
   - name: Events
   - name: Alerts
+  - name: Notifications
   - name: System
 
 paths:
@@ -164,6 +165,23 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
+  /notifications:
+    get:
+      tags: [Notifications]
+      summary: List recent notifications, each with per-channel delivery status
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 100 }
+      responses:
+        '200':
+          description: List of notifications
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Notification' }
+
   /alerts:
     get:
       tags: [Alerts]
@@ -313,6 +331,31 @@ components:
         createdAt: { type: string, format: date-time }
         acknowledgedAt: { type: string, format: date-time, nullable: true }
         resolvedAt: { type: string, format: date-time, nullable: true }
+
+    Notification:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        alertId: { type: integer, format: int64 }
+        message: { type: string }
+        createdAt: { type: string, format: date-time }
+        deliveries:
+          type: array
+          items: { $ref: '#/components/schemas/NotificationDelivery' }
+
+    NotificationDelivery:
+      type: object
+      description: Delivery attempt state for one (notification, channel) pair.
+      properties:
+        id: { type: integer, format: int64 }
+        notificationId: { type: integer, format: int64 }
+        channel: { type: string, enum: [console, slack], example: slack }
+        status: { type: string, enum: [PENDING, SENT, FAILED], example: SENT }
+        attemptCount: { type: integer, example: 1 }
+        lastError: { type: string, nullable: true, example: "HTTP 500 — upstream unavailable" }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        deliveredAt: { type: string, format: date-time, nullable: true }
 
     Error:
       type: object

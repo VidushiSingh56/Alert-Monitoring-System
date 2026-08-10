@@ -183,6 +183,7 @@ code { background: var(--panel-2); padding: 1px 6px; border-radius: 4px; font-si
   text-decoration: none;
 }
 .bell-drawer-foot:hover { background: var(--panel-2); }
+.bell-drawer-status { padding: 8px 14px; border-top: 1px solid var(--border); color: var(--text-dim); font-size: 0.75rem; }
 
 .sidebar-foot { margin-top: auto; font-size: 0.72rem; color: var(--text-dim); padding: 10px; }
 
@@ -278,6 +279,11 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
 .st-open { background: rgba(229,72,77,0.18); color: #ff7b80; }
 .st-ack { background: rgba(240,160,32,0.18); color: #ffc35a; }
 .st-resolved { background: rgba(48,164,108,0.18); color: #5fd39b; }
+.dlv-sent { background: rgba(48,164,108,0.18); color: #5fd39b; }
+.dlv-failed { background: rgba(229,72,77,0.18); color: #ff7b80; }
+.dlv-pending { background: rgba(240,160,32,0.18); color: #ffc35a; }
+.dlv-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.dlv-badges .badge { cursor: default; }
 
 /* ---- Banners ---- */
 .error-banner { background: rgba(229,72,77,0.12); border: 1px solid var(--danger); color: #ff9a9d; padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; font-size: 0.88rem; }
