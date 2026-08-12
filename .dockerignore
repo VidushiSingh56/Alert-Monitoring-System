@@ -1,0 +1,11 @@
+.git
+.gradle
+build
+bin
+frontend
+dist
+node_modules
+simulator/build
+test-data
+.DS_Store
+*.log

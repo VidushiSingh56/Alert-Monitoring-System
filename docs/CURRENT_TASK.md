@@ -2,200 +2,109 @@
 
 ## Objective
 
-Implement asynchronous event processing to decouple HTTP request handling from rule evaluation.
+Deploy the Alert Monitoring Platform to a hosted environment so it can be reached outside the local development machine.
 
-The current implementation persists events synchronously to PostgreSQL for durability and idempotency before publishing them to an in-memory queue. A dedicated background consumer performs rule evaluation, alert generation, and notification persistence independently of the HTTP request lifecycle.
+The **final deployment strategy** has been decided:
 
-This milestone establishes a producer-consumer architecture while preserving existing business logic and prepares the system for a future Kafka-based implementation.
+- **LOCAL** — Docker Compose running the existing multi-container setup: React/Vite + Nginx frontend container → Java/Javalin backend container → local PostgreSQL container.
+- **CLOUD** — Render hosts the frontend and backend as **Docker web services**; Neon PostgreSQL (free tier, pooled `-pooler` endpoint) provides the production database. Docker Compose remains the full local dev environment.
 
----
+Explicitly **not** used: Oracle Cloud, VPS, Caddy, Cloudflare Tunnel, Vercel, Supabase, Kubernetes, Kafka, Redis, Terraform, paid domain, Render PostgreSQL. The prior Oracle/VPS plan is abandoned.
 
-## Design Summary
-
-Previously, event ingestion and rule evaluation executed synchronously within the same HTTP request.
-
-```
-Client
-   │
-POST /events
-   │
-Persist Event
-   │
-Update event_counts
-   │
-Rule Evaluation
-   │
-Create Alert
-   │
-Create Notification
-   │
-HTTP Response
-```
-
-The current architecture decouples ingestion from downstream processing.
-
-```
-Client
-   │
-POST /events
-   │
-Persist Event
-   │
-Update event_counts
-   │
-Publish Event
-   │
-HTTP Response
-        │
-        ▼
- In-Memory Queue
-        │
-        ▼
- Event Consumer
-        │
-Rule Evaluation
-        │
-Alert Generation
-        │
-Notification Persistence
-```
-
-Key design goals achieved:
-
-- Decoupled ingestion from processing.
-- Reduced request-path responsibilities.
-- Established producer-consumer architecture.
-- Preserved exactly-once processing using existing event idempotency.
-- Kept PostgreSQL as the system of record.
-- Prepared the architecture for Kafka migration.
+This task intentionally **defers** the remaining roadmap goals (Kafka-backed durable messaging, observability stack, auth, distributed architecture, and additional notification channels) to the future. None of those are being worked on now. This is a portfolio/resume deployment, not a production business system.
 
 ---
 
-## Affected Modules
+## Current State (What's Built)
 
-### Backend
+The platform is feature-complete for the local MVP milestone set:
 
-- EventController
-- EventService
-- EventPublisher
-- InMemoryEventPublisher
-- EventConsumer
-- RuleEngine
-- AlertService
-- NotificationService
+- **Backend** — Java 17 + Javalin REST API; async producer-consumer event pipeline (`LinkedBlockingQueue` + background `EventConsumer`); in-memory rule cache; hybrid event counting; database-enforced event idempotency; alert lifecycle (OPEN → ACKNOWLEDGED → RESOLVED); multi-channel notification delivery (always-on console + Slack when `SLACK_WEBHOOK_URL` set); schema-on-startup from `schema.sql`; Swagger/OpenAPI.
+- **Frontend** — React + Vite dashboard (rules, events, alerts, notifications, simulator) built with `npm run build` → `dist/`, served by Nginx.
+- **Tests** — 25 JUnit 5 tests passing; DB-backed tests gated on a live local PostgreSQL.
+- **Simulator** — standalone Java load generator (development/benchmark tooling only; not required for deployment).
 
-### Infrastructure
+Deployment artifacts **do** now exist:
 
-Current:
-
-- LinkedBlockingQueue
-- Background consumer thread
-
-Future:
-
-- Kafka
-- Consumer groups
-- Durable messaging
-
-### Simulator
-
-No functional changes were required.
-
-Existing simulator continues to support:
-
-- configurable event rate
-- duplicate deliveries
-- retries
-- configurable concurrency
+- Root `Dockerfile` (backend, multi-stage JDK 17 → JRE 17, `installDist`) and `.dockerignore`.
+- `frontend/Dockerfile` (node → nginx multi-stage), `frontend/.dockerignore`, `frontend/nginx.conf` (local `/api` proxy), `frontend/nginx.prod.conf` (cloud static-only).
+- `docker-compose.yml` (db + backend + frontend with health checks).
+- `.env.example` (documented env variables, no values; `.env` is gitignored).
 
 ---
 
-## Implementation Summary
+## Phase Progress
 
-### Completed
+### Phase 0 — Repository/deployment readiness (DONE)
 
-- Introduced `EventPublisher` abstraction.
-- Implemented `InMemoryEventPublisher` using `LinkedBlockingQueue`.
-- Added dedicated `EventConsumer` background worker.
-- Moved rule evaluation out of the HTTP request path.
-- Moved alert generation to asynchronous processing.
-- Moved notification persistence to asynchronous processing.
-- Preserved existing event idempotency guarantees.
-- Preserved synchronous event persistence.
-- Added graceful startup and shutdown of the background worker.
-- Benchmarked synchronous and asynchronous implementations.
-- Updated architecture documentation.
+- Added `.env.example` (variable names only, no secrets).
+- Replaced the placeholder local `.env` `POSTGRES_PASSWORD` with a real value (gitignored).
+- Secret-hygiene sweep across full git history — clean (only known test/doc placeholders).
+- Verified `.env` is ignored and untracked; `docker compose config` valid.
+- No source or Dockerfile changes in this phase.
+
+### Phase 1 — Render + Neon compatibility (DONE, code changes only — nothing deployed)
+
+Implemented repository changes to make the existing Dockerized app deployable on Render with Neon, preserving local Compose behavior:
+
+| File | Change | Why |
+|------|--------|-----|
+| `App.java` | `app.start(Config.envInt("PORT", 7070))` | Render supplies `PORT` (default 10000); local keeps 7070 when unset |
+| `config/Db.java` | `setMaximumPoolSize(Config.envInt("DB_MAX_POOL_SIZE", 30))` | Pool stays 30 by default (adequate for Neon `max_connections`); env-var only for deployment flexibility |
+| `frontend/Dockerfile` | `ARG NGINX_CONF=nginx.conf` + `COPY ${NGINX_CONF} ...` | Select server config at build time; local default unchanged |
+| `frontend/nginx.prod.conf` | **New** — static SPA only, no `/api → backend:7070` proxy | Cloud nginx must not reference the Compose-only `backend` hostname |
+| `.env.example` | Documented `PORT`, `DB_MAX_POOL_SIZE`, `DB_URL`/`DB_USER`/`DB_PASSWORD`, `VITE_API_BASE`, `NGINX_CONF` | Names only, no values |
+
+Key facts confirmed:
+
+- Backend binds `0.0.0.0` (Javalin default) and honors `PORT`. Verified by starting the image with `PORT=18081` → Jetty bound `0.0.0.0:18081`, `/health` returned UP.
+- Cloud frontend is a separate Render service; the browser calls the Render backend directly. `VITE_API_BASE` is baked at build time — local Compose passes `/api`, Render passes `https://<backend>.onrender.com`.
+- CORS: existing `anyHost()` is sufficient for the portfolio demo. Left as-is.
+- Neon is standard PostgreSQL wire — existing PG JDBC dependency works unchanged (use `sslmode=require` in `DB_URL`).
+
+### Phase 2 — Cloud deployment (NEXT, not started)
+
+Create and wire the actual cloud resources (out of the current scope of completed work):
+
+- **Neon**: create project + role; capture pooled connection string `jdbc:postgresql://<host>-pooler.<region>.neon.tech/<db>?sslmode=require`.
+- **Render backend service** (Docker): Root Directory = repo root; Health Check Path `/health`; env `DB_URL`, `DB_USER`, `DB_PASSWORD`, `DB_MAX_POOL_SIZE=30`, `NOTIFICATION_DASHBOARD_URL=https://<frontend>.onrender.com`, optional `SLACK_WEBHOOK_URL`.
+- **Render frontend service** (Docker): Root Directory = `frontend`; Dockerfile Path `./frontend/Dockerfile`; env `VITE_API_BASE=https://<backend>.onrender.com`, `NGINX_CONF=nginx.prod.conf`.
+- Run a small functional smoke test from a separate machine. **No high-throughput load testing against cloud.**
+
+Note: the containerization files and all Phase 0/1 changes are still **uncommitted** — they must be committed and pushed before Render can build from the repo.
 
 ---
 
-## Performance Validation
+## Current Limitations (relevant to deployment)
 
-Benchmarking compared synchronous and asynchronous implementations using the existing simulator.
-
-Observed characteristics:
-
-- Under moderate load, throughput remained comparable because event persistence and aggregation remain synchronous.
-- Under higher concurrency, asynchronous processing improved throughput by removing rule evaluation from the latency-critical request path.
-- Duplicate handling remained correct in both implementations.
-- No request failures were observed during benchmark runs.
-
-Conclusion:
-
-The dominant synchronous work during ingestion is currently database persistence and aggregation updates rather than rule evaluation. The asynchronous architecture nevertheless provides cleaner separation of concerns and establishes the foundation for distributed event processing.
-
----
-
-## Current Limitations
-
-- Queue is in-memory only.
-- Events are not durable after publication.
-- Single consumer thread.
-- Consumer cannot scale across multiple application instances.
-- Event processing remains eventually consistent after ingestion.
+- **Schema-on-startup** — convenient for the first deploy but not migration-managed (Flyway/Liquibase remains a future hardening item). Works identically against Neon.
+- **No authentication** — the API is publicly reachable once deployed; accepted for this portfolio/demo deployment and documented rather than solved.
+- **In-memory queue** — a deployed instance still loses unpublished events on restart; Kafka remains the future fix.
+- **Single instance** — no horizontal scaling yet.
+- **Dev CORS** — permissive (`anyHost()`); acceptable for the demo, no change made.
+- **Free-tier quirks** — Render free services sleep after inactivity (cold start) and Neon auto-suspends after idle; first request after idle may be slow.
+- **Build-time bake** — `VITE_API_BASE` is baked into the frontend bundle; changing it requires a rebuild (and redeploy).
 
 ---
 
 ## Known Risks
 
-- Eventual consistency between ingestion and alert creation.
-- Queue contents are lost on process restart.
-- Single consumer limits processing scalability.
-- Duplicate delivery handling will need to be revisited when migrating to Kafka.
+- Secrets (`DB_PASSWORD`, `SLACK_WEBHOOK_URL`) must be provided via the host's secret/environment mechanism; never hardcode or commit them.
+- The `VITE_API_BASE` value is baked in at frontend build time — the deployed backend URL must be known before building the frontend.
+- Slack webhook delivery is at-least-once and can theoretically duplicate a message if a response is lost (persisted delivery state provides visibility and startup re-drive).
+- DB-backed tests require a live PostgreSQL; CI/deployment pipelines must not run those tests against the production database.
 
 ---
 
-## Out of Scope
+## Out of Scope (Deferred to Future)
 
-- Kafka deployment
-- Multiple consumer groups
-- Dead-letter queues
-- Retry topics
-- Distributed processing
-- Notification delivery (Email / Slack / PagerDuty)
-- Multi-region deployment
-
----
-
-## Next Milestone (Kafka)
-
-The next evolution replaces the in-memory queue with Kafka.
-
-Planned improvements:
-
-- Durable message persistence.
-- Horizontal consumer scaling.
-- Consumer groups.
-- Replay capability.
-- Improved fault tolerance.
-- Independent scaling of ingestion and processing.
-
-Open design questions:
-
-- Transactional producer vs Outbox Pattern.
-- Kafka partition strategy.
-- Consumer retry policy.
-- Offset commit strategy.
-- Dead-letter queue design.
+- Kafka-backed durable messaging (replaces `LinkedBlockingQueue`).
+- Multiple consumer threads / horizontal scaling.
+- Observability stack (Prometheus, Grafana, tracing, structured logging).
+- Authentication & authorization, API rate limiting.
+- Flyway/Liquibase migrations.
+- Additional notification channels (ntfy, email, PagerDuty).
+- Distributed / multi-region architecture.
 
 ---
 
@@ -204,24 +113,13 @@ Open design questions:
 | Date | Update | Status |
 |------|--------|--------|
 | 2026-07-13 | Initial synchronous alerting system completed | ✅ |
-| 2026-07-14 | Rule cache introduced | ✅ |
-| 2026-07-14 | Hybrid event counting implemented | ✅ |
+| 2026-07-14 | Rule cache + hybrid event counting implemented | ✅ |
 | 2026-07-15 | Resolve-boundary correctness fix | ✅ |
-| 2026-07-16 | Event identity (`eventId`) implemented | ✅ |
-| 2026-07-16 | Database-enforced event idempotency completed | ✅ |
-| 2026-07-16 | Duplicate simulator support completed | ✅ |
-| 2026-07-17 | Introduced asynchronous producer-consumer architecture using `LinkedBlockingQueue` | ✅ |
-| 2026-07-17 | Implemented background `EventConsumer` for rule evaluation | ✅ |
-| 2026-07-17 | Benchmarked synchronous vs asynchronous implementations | ✅ |
-| Next | Replace in-memory queue with Kafka | ⏳ |
-
----
-
-# Current Status / Addendum (2026-08-10)
-
-This document describes the **Asynchronous Event Processing** milestone, which is complete. It is preserved for history; the addendum below records later work.
-
-- The **Multi-Channel Notification Delivery** milestone has since been completed: notifications are delivered to real Slack (Incoming Webhook) with a console fallback, delivery status is persisted, and delivery runs asynchronously on a dedicated bounded worker pool.
-- The earlier "Out of Scope" list mentioned "Notification delivery (Email / Slack / PagerDuty)". Slack-first delivery is now implemented; ntfy is planned as the next channel; Email / PagerDuty remain out of scope.
-- The repository now includes automated tests (25 JUnit 5 tests, passing) and both `./gradlew build` and the frontend `vite build` pass.
-- The next milestone remains Kafka-backed durable messaging.
+| 2026-07-16 | Event identity + database-enforced idempotency | ✅ |
+| 2026-07-17 | Asynchronous producer-consumer processing | ✅ |
+| 2026-08-10 | Multi-channel notification delivery (Slack + console) | ✅ |
+| 2026-08-10 | Dashboard design updates | ✅ |
+| 2026-08-11 | Deployment strategy finalized (Render + Neon) | ✅ |
+| 2026-08-12 | **Phase 0** — deployment readiness (env, `.env.example`, secret hygiene) | ✅ |
+| 2026-08-12 | **Phase 1** — Render + Neon compatibility (PORT, pool env, prod nginx, build-arg selection) | ✅ |
+| Next | **Phase 2** — Neon + Render service creation and live smoke test | 🚧 Not Started |

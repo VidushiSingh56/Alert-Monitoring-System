@@ -2,6 +2,7 @@ package com.alerting;
 
 import com.alerting.alert.AlertController;
 import com.alerting.alert.AlertService;
+import com.alerting.config.Config;
 import com.alerting.config.Db;
 import com.alerting.dashboard.DashboardController;
 import com.alerting.dashboard.DashboardService;
@@ -109,6 +110,6 @@ public class App {
             notificationDispatcher.shutdown();
         }));
 
-        app.start(7070);
+        app.start(Config.envInt("PORT", 7070));
     }
 }
