@@ -8,6 +8,8 @@ info:
 servers:
   - url: http://localhost:7070
     description: Local
+  - url: https://alertpulse-backend.onrender.com
+    description: Production
 
 tags:
   - name: Rules
