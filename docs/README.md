@@ -407,7 +407,7 @@ Detailed documentation is available in the `docs/` directory.
 
 ---
 
-# Notification Delivery — Current Status Update (2026-08-10)
+# Notification Delivery — 
 
 This addendum records verification status for the **Multi-Channel Notification Delivery** milestone. It is appended without modifying any earlier content.
 
@@ -416,4 +416,3 @@ This addendum records verification status for the **Multi-Channel Notification D
 - **API/OpenAPI:** `GET /notifications` returns `deliveries[]`; OpenAPI documents the delivery objects.
 - **Verification:** 25 automated JUnit 5 tests pass; `./gradlew build` passes (all subprojects); frontend `vite build` passes; E2E verified with a real backend and a fake Slack webhook (success, failure-with-retries, startup re-drive); real Slack delivery verified (`slack=SENT`, one attempt, no error).
 - **Current limitation:** Slack webhook delivery is at-least-once and can theoretically duplicate a message if the HTTP response is lost.
-- **Planned:** ntfy as a second provider — planned, not implemented.
